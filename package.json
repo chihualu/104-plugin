@@ -37,7 +37,7 @@
     "vite": "^7.3.1"
   },
   "dependencies": {
-    "@line/liff": "^2.27.3",
+    "@line/liff": "^2.31.2",
     "@prisma/client": "^5.22.0",
     "antd-mobile": "^5.42.3",
     "axios": "^1.13.2",
