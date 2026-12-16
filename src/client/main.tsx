@@ -5,7 +5,6 @@ import { installAuthInterceptor } from './auth'
 import 'antd-mobile/es/global' // Ant Design Mobile Global Styles
 import './theme.css' // Custom Theme Overrides
 
-// Install the Authorization: Bearer interceptor before any request fires
 installAuthInterceptor()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

@@ -7,3 +7,6 @@ dist
 .env.*
 !.env.example
 *.log
+config/104.config.json
+*.dump
+*.tar

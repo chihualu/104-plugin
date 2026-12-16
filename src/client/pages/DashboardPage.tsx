@@ -1,3 +1,4 @@
+import { version as appVersion } from '../../../package.json';
 import { useEffect, useState } from 'react';
 import { AutoCenter, Card, Grid, Space, Badge } from 'antd-mobile';
 import { CalendarOutline, CheckCircleOutline, FileOutline, SetOutline, TeamOutline, LocationOutline } from 'antd-mobile-icons';
@@ -6,12 +7,13 @@ import axios from 'axios';
 import logo from '../assets/logo.svg';
 
 interface Props {
+  admin: boolean;
   empId: string;
   lineUserId: string;
   onNavigate: (page: 'CHECK_IN' | 'AUDIT' | 'SETTINGS' | 'BINDING' | 'USAGES' | 'SALARY' | 'CHECK_IN_NOW' | 'TEAM_ATTENDANCE' | 'SCHEDULE' | 'DELEGATE') => void;
 }
 
-export default function DashboardPage({ empId, lineUserId, onNavigate }: Props) {
+export default function DashboardPage({ admin, empId, lineUserId, onNavigate }: Props) {
   const [auditCount, setAuditCount] = useState(0);
 
   useEffect(() => {
@@ -85,12 +87,12 @@ export default function DashboardPage({ empId, lineUserId, onNavigate }: Props) 
           </Card>
         </Grid.Item>
 
-        <Grid.Item onClick={() => onNavigate('USAGES')}>
+        {admin && <Grid.Item onClick={() => onNavigate('USAGES')}>
           <Card style={{ textAlign: 'center', height: 110, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', border: '1px solid rgba(0,0,0,0.08)', boxShadow: '0 2px 8px rgba(0,0,0,0.05)', background: 'rgba(128, 128, 128, 0.1)' }}>
               <TeamOutline fontSize={32} color='var(--color-text-secondary)' />
               <div style={{ marginTop: 8, fontSize: 16, fontWeight: 'bold' }}>使用統計</div>
           </Card>
-        </Grid.Item>
+        </Grid.Item>}
 
         <Grid.Item onClick={() => onNavigate('DELEGATE')}>
           <Card style={{ textAlign: 'center', height: 110, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', border: '1px solid rgba(0,0,0,0.08)', boxShadow: '0 2px 8px rgba(0,0,0,0.05)', background: 'rgba(143, 188, 143, 0.15)' }}>
@@ -108,7 +110,7 @@ export default function DashboardPage({ empId, lineUserId, onNavigate }: Props) 
       </Grid>
 
       <div style={{ marginTop: 40, textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 12 }}>
-        v1.3.0 @ 104 eHR Optimization
+        v{appVersion} @ 104 eHR Optimization
       </div>
     </div>
   );

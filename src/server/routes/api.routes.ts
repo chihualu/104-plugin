@@ -1,3 +1,7 @@
+import { setSession } from '../middleware/session';
+import { AuthService } from '../services/auth.service';
+import { lineIdentity, isAdmin } from '../middleware/lineIdentity';
+import { mobileRoutes, monitor } from '../services/mobile';
 import { Router } from 'express';
 import { AuthController } from '../controllers/auth.controller';
 import { HRController } from '../controllers/hr.controller';
@@ -29,8 +33,8 @@ const authLimiter = rateLimit({
 });
 
 // Auth Routes
-router.post('/bind', publicLimiter, authLimiter, AuthController.bind);
-router.get('/check-binding', publicLimiter, AuthController.checkBinding);
+router.post('/bind', publicLimiter, authLimiter, lineIdentity, AuthController.bind);
+router.get('/check-binding', publicLimiter, lineIdentity, AuthController.checkBinding);
 router.get('/companies', publicLimiter, AuthController.getCompanies);
 
 // Internal Routes (For Go Scheduler)
@@ -39,13 +43,19 @@ router.get('/companies', publicLimiter, AuthController.getCompanies);
 router.post('/internal/monthly-check', publicLimiter, internalAuth, HRController.runMonthlyAttendanceCheck);
 
 // HR Routes
+router.post('/logout', (_req, res) => { setSession(res); res.sendStatus(204); });
 router.use(authenticate); // Enforce JWT on every route below (401 if missing/invalid)
 router.use(userLimiter);
+router.post('/unbind', async (req, res) => {
+  await AuthService.unbind(req.user.lineUserId, req.user.version);
+  setSession(res);
+  res.sendStatus(204);
+});
 
 router.post('/check-in', HRController.checkIn);
 router.post('/check-in/now', HRController.checkInNow);
 
-router.post('/salary/verify', HRController.verifySalary);
+router.post('/salary/verify', rateLimit({ windowMs: 900000, limit: 5, keyGenerator: req => String(req.user.bindingId) }), HRController.verifySalary);
 router.get('/salary/years', HRController.getSalaryYears);
 router.get('/salary/list', HRController.getSalaryList);
 router.get('/salary/detail', HRController.getSalaryDetail);
@@ -60,10 +70,17 @@ router.get('/audit/list', HRController.getAuditList);
 router.post('/audit/approve', HRController.approveWorkflows);
 
 router.get('/schedule/list', HRController.getScheduleList);
+router.post('/schedule/classify', HRController.classifySchedule);
 router.post('/schedule/create', HRController.createSchedules);
 router.post('/schedule/cancel', HRController.cancelSchedule);
 router.post('/schedule/cancel-all', HRController.cancelAllSchedules);
 
+router.use('/mobile', mobileRoutes);
+router.use('/usages', (req, res, next) => {
+  if (!isAdmin(req.user.lineUserId)) return res.sendStatus(403);
+  next();
+});
+router.get('/usages/monitor', monitor);
 router.get('/usages/stats', HRController.getUsagesStats);
 
 // 代理授權管理（granter 一律取自 req.user，本人發起）

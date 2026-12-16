@@ -14,7 +14,7 @@ export const logger = pino({
       }
     : undefined,
   redact: {
-    paths: ['req.headers.authorization', 'req.body.password', 'req.query.lineUserId', 'lineUserId', 'empId', 'password'],
+    paths: ['error', 'err', 'stack', 'cookies', 'token', 'data', 'headers', 'payload', 'req.headers.authorization', 'req.body.password', 'req.query.lineUserId', 'lineUserId', 'empId', 'password'],
     censor: '***',
   },
 });

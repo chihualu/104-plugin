@@ -4,7 +4,7 @@ import { UserAddOutline } from 'antd-mobile-icons';
 import liff from '@line/liff';
 import axios from 'axios';
 import { ApiResponse } from '../../shared/types';
-import { setToken } from '../auth';
+import { markSession } from '../auth';
 
 interface Props {
   lineUserId: string;
@@ -87,13 +87,14 @@ export default function BindingPage({ lineUserId, onSuccess }: Props) {
         password: values.password
       };
       
-      const res = await axios.post<ApiResponse>('/api/bind', payload);
+      const res = await axios.post<ApiResponse>('/api/bind', payload, { headers: { 'X-Line-Access': liff.getAccessToken() || '' } });
       if (res.data.success) {
-        setToken((res.data as any).token);
+        markSession();
         Toast.show({ icon: 'success', content: '綁定成功' });
         onSuccess();
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err.response?.status === 409) return Toast.show(err.response.data.message);
       Toast.show({ icon: 'fail', content: '驗證失敗，請檢查帳號密碼' });
     }
   };

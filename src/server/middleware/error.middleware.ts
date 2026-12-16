@@ -14,15 +14,16 @@ export const errorHandler = (err: any, req: Request, res: Response, _next: NextF
   // 只有 5xx 才是真的意外，才需要遮蔽細節並記完整堆疊。
   const isServerError = status >= 500;
 
-  const reqInfo = { method: req.method, url: req.url, query: req.query, ip: req.ip };
+  const reqInfo = { method: req.method, route: req.route?.path, id: req.id };
   if (isServerError) {
-    logger.error({ msg: 'Unhandled Error', error: err.message, stack: err.stack, req: { ...reqInfo, body: req.body } });
+    logger.error({ msg: 'Unhandled Error', type: err.name, req: reqInfo });
   } else {
-    logger.warn({ msg: 'Client Error', status, error: err.message, req: reqInfo });
+    logger.warn({ msg: 'Client Error', status, req: reqInfo });
   }
 
   res.status(status).json({
     success: false,
+    code: err.salaryCode,
     message: isServerError && process.env.NODE_ENV === 'production' ? 'Internal Server Error' : err.message,
   });
 };

@@ -1,3 +1,4 @@
+import MobileSettings from '../components/MobileSettings';
 import { useEffect, useState } from 'react';
 import { Button, Card, NavBar, AutoCenter, Tag, Grid, Toast } from 'antd-mobile';
 import { LoopOutline, CheckCircleOutline, UserOutline, UserAddOutline } from 'antd-mobile-icons';
@@ -77,6 +78,7 @@ export default function SettingsPage({ lineUserId, onBack, onLogout }: Props) {
                   </div>
                 </Card>
       
+                <MobileSettings />
                 {/* Personal Stats Grid */}
                 <Grid columns={3} gap={8}>
                   <Grid.Item>
@@ -153,17 +155,30 @@ export default function SettingsPage({ lineUserId, onBack, onLogout }: Props) {
                     </div>
                 </Card>
 
+                <Button block style={{ marginTop: 24 }} onClick={async () => {
+                  const device = localStorage.getItem('pushDevice');
+                  if (device) {
+                    try { await axios.delete('/api/mobile/device/' + device); }
+                    catch { Toast.show('伺服器無法移除此裝置，請從其他裝置確認'); }
+                  }
+                  try { await axios.post('/api/logout'); } catch { Toast.show('登出失敗，請重新連線'); return; }
+                  onLogout();
+                }}>登出這台裝置</Button>
                 <Button 
                   block 
                   fill='outline' 
                   color='danger' 
                   size='large'
                   style={{ marginTop: 40, borderRadius: 8 }} 
-                  onClick={() => {
-                    if(window.confirm('確定要解除綁定嗎？')) onLogout();
+                  onClick={async () => {
+                    if (!window.confirm('解除綁定將取消全部待執行預約、撤銷代理授權並移除所有推播裝置。確定繼續？')) return;
+                    try {
+                      await axios.post('/api/unbind');
+                      onLogout();
+                    } catch (error: any) { Toast.show(error.response?.data?.message || '解除綁定失敗'); }
                   }}
                 >
-                  解除綁定 (登出)
+                  解除綁定
                 </Button>
               </div>
             )}    </div>

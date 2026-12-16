@@ -1,5 +1,5 @@
+import { drain } from './services/mobile';
 import express from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
 import bodyParser from 'body-parser';
 import path from 'path';
@@ -22,7 +22,7 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "https://static.line-scdn.net", "https://*.line.me", "https://static.cloudflareinsights.com"],
+      scriptSrc: ["'self'", "https://static.line-scdn.net", "https://*.line.me"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://cdnjs.cloudflare.com"], // Leaflet CSS
       imgSrc: ["'self'", "data:", "https://*.line-scdn.net", "https://*.openstreetmap.org", "https://cdnjs.cloudflare.com"],
       connectSrc: ["'self'", "https://*.line.me", "https://*.openstreetmap.org", "https://liffsdk.line-scdn.net"], // OpenStreetMap for GPS check
@@ -40,8 +40,8 @@ app.post('/callback',
 );
 
 // Middleware
-app.use(cors());
-app.use(bodyParser.json());
+
+app.use(bodyParser.json({ limit: '100kb' }));
 app.use(requestLogger);
 
 // Static Files
@@ -56,7 +56,12 @@ app.get('/healthz', (_req, res) => {
 });
 
 // API Routes
-app.use('/api', apiRoutes);
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (_req.get('X-EHR-Client') !== '1' && !_req.path.startsWith('/internal/')) return res.sendStatus(403);
+  if (['cross-site', 'same-site'].includes(_req.get('Sec-Fetch-Site') || '')) return res.sendStatus(403);
+  next();
+}, apiRoutes);
 
 // SPA Fallback
 app.get(/(.*)/, (_req, res) => {
@@ -69,6 +74,8 @@ app.use(errorHandler);
 // Initialize Scheduler
 SchedulerService.init();
 LineBotService.setToken(process.env.LINE_CHANNEL_ACCESS_TOKEN);
+void drain();
+setInterval(() => void drain(), 5000).unref();
 
 app.listen(PORT, '0.0.0.0', () => {
   logger.info(`Server running on http://0.0.0.0:${PORT}`);

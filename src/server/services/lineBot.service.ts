@@ -9,11 +9,9 @@ export class LineBotService {
     this.channelAccessToken = token;
   }
 
-  static async pushMessage(lineUserId: string, text: string): Promise<void> {
+  static async pushMessage(lineUserId: string, text: string, retryKey?: string): Promise<void> {
     if (!this.channelAccessToken) {
-      console.error('LINE_CHANNEL_ACCESS_TOKEN is not set.');
-      // Optionally throw an error or handle it differently
-      return; 
+      throw new Error('LINE token missing');
     }
 
     if (!lineUserId || !text) {
@@ -26,14 +24,17 @@ export class LineBotService {
         to: lineUserId,
         messages: [{ type: 'text', text: text }]
       }, {
+        timeout: 10000,
         headers: {
+          ...(retryKey ? { 'X-Line-Retry-Key': retryKey } : {}),
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${this.channelAccessToken}`
         }
       });
-      console.log(`Message pushed successfully to ${lineUserId}`);
+      console.log('Message pushed successfully');
     } catch (error: any) {
-      console.error(`Error pushing message to ${lineUserId}: ${error.response?.data || error.message}`);
+      if (retryKey && error.response?.status === 409 && error.response.headers?.['x-line-accepted-request-id']) return;
+      console.error('Message delivery failed', error.response?.status);
       // Optionally re-throw or handle specific errors
       throw error; 
     }

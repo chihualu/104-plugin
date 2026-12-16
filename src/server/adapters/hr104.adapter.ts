@@ -1,3 +1,4 @@
+import { mergeCookies } from './hr104.cookies';
 import axios from 'axios';
 import https from 'https';
 import tls from 'tls';
@@ -107,9 +108,24 @@ client104.interceptors.request.use((cfg: any) => {
   return cfg;
 });
 
+const samples: { ms: number; failed: boolean }[] = [];
+function recordCall(start: number, failed: boolean) {
+  if (!start) return;
+  samples.push({ ms: Date.now() - start, failed });
+  if (samples.length > 100) samples.shift();
+}
+export function recentCalls() {
+  const total = samples.length;
+  return {
+    total, errors: samples.filter(sample => sample.failed).length,
+    averageMs: total ? Math.round(samples.reduce((sum, sample) => sum + sample.ms, 0) / total) : 0
+  };
+}
+
 client104.interceptors.response.use(
   (res: any) => {
     const cfg: any = res.config || {};
+    recordCall(cfg.__t0, false);
     logger.info({
       msg: '104 call',
       ep: epName(cfg.url),
@@ -122,6 +138,7 @@ client104.interceptors.response.use(
   },
   (error: any) => {
     const cfg: any = error?.config || {};
+    recordCall(cfg.__t0, true);
     logger.warn({
       msg: '104 call failed',
       ep: epName(cfg.url),
@@ -156,41 +173,13 @@ client104.interceptors.response.use(undefined, async (error: any) => {
   return client104.request(cfg);
 });
 
-// Global Axios Request Logger
-axios.interceptors.request.use(request => {
-    logger.debug({
-        msg: '>>> 104 API Request Sending',
-        url: request.url,
-        method: request.method,
-        // Clone headers to avoid modifying original or circular structure issues in logger
-        headers: JSON.stringify(request.headers),
-        payload: typeof request.data === 'string' ? request.data : JSON.stringify(request.data)
-    });
-    return request;
-});
-
-// Global Axios Error Logger
-axios.interceptors.response.use(
-    response => response,
-    error => {
-        if (error.response) {
-            logger.error({ 
-                msg: '104 API Error Response', 
-                status: error.response.status, 
-                data: error.response.data,
-                url: error.config.url
-            });
-        }
-        return Promise.reject(error);
-    }
-);
-
 export interface AuthParams {
   token: string;
   companyId: string;
   internalId: string;
   empId: string;
   cookies?: string | null;
+  saveCookies?: (headers?: string[] | string) => Promise<string>;
 }
 
 export class HR104Adapter {
@@ -208,6 +197,7 @@ export class HR104Adapter {
       // 逾時不在這裡設：交給 client104 instance（20s + 重試）統一控制。
       // 這裡若再寫 timeout 會蓋掉 instance 的值。
     };
+    cookies = mergeCookies(cookies);
     if (cookies) {
       config.headers['Cookie'] = cookies;
     }
@@ -215,13 +205,13 @@ export class HR104Adapter {
   }
 
   static async login(groupUBINo: string, companyID: string, empId: string, password: string) {
-    if (groupUBINo === 'TEST') return { token: 'mock_test_token', cookies: '' };
 
     const params = new URLSearchParams();
     params.append('groupUBINo', groupUBINo);
     params.append('companyID', companyID);
     params.append('account', empId);
     params.append('credential', password);
+    params.append('language', 'zh-tw');
 
     try {
         const response = await client104.post(`${BASE_URL}/Login`, params.toString(), this.getAxiosConfig());
@@ -229,18 +219,7 @@ export class HR104Adapter {
         const result = jsonObj.FunctionExecResult;
 
         if (result && result.IsSuccess === true) {
-            // Extract Cookies
-            let cookies = '';
-            if (response.headers['set-cookie']) {
-                // Axios merging set-cookie array into single string or array depending on version/config
-                // We want to join them with '; '
-                const rawCookies = response.headers['set-cookie'];
-                if (Array.isArray(rawCookies)) {
-                    cookies = rawCookies.map(c => c.split(';')[0]).join('; ');
-                } else {
-                    cookies = rawCookies; // Should not happen usually with array set-cookie
-                }
-            }
+            const cookies = mergeCookies(null, response.headers['set-cookie']);
             logger.info({ msg: 'Login success', hasCookies: !!cookies });
             return { token: result.ReturnObject, cookies };
         } else {
@@ -296,12 +275,11 @@ export class HR104Adapter {
         }
         const rawJson = jsonObj.FunctionExecResult?.ReturnObject;
         if (!rawJson) {
-            logger.warn({ msg: 'GetEmployeeCalendarList empty ReturnObject', data: jsonObj });
+            logger.warn({ msg: 'GetEmployeeCalendarList empty ReturnObject' });
             return [];
         }
 
         const parsedData = JSON.parse(rawJson);
-        logger.debug({ msg: 'GetEmployeeCalendarList raw data', rows: parsedData.Tables[0].Rows });
         
         return parsedData.Tables[0].Rows || [];
     } catch (e: any) {
@@ -371,7 +349,6 @@ export class HR104Adapter {
   }
 
   static async applyCheckInForm(auth: AuthParams, payload: { worksheetId: string, date: string, startTime: string, endTime: string, reason: string }) {
-    if (auth.companyId === 'TEST') return true;
     
     const formVars = {
         WorksheetId: payload.worksheetId,
@@ -401,7 +378,6 @@ export class HR104Adapter {
   }
 
   static async insertCard(auth: AuthParams, payload: { lat: number, lng: number, address?: string, memo?: string }) {
-    if (auth.companyId === 'TEST') return true;
 
     const params = new URLSearchParams();
     params.append('key', auth.token);
@@ -424,73 +400,79 @@ export class HR104Adapter {
     else throw new Error(jsonObj.FunctionExecResult?.ReturnMessage || 'Check-in failed');
   }
 
-  static async verifySalaryCode(auth: AuthParams, code: string) {
-    const params = new URLSearchParams();
-    params.append('key', auth.token);
-    params.append('groupUBINo', auth.companyId);
-    params.append('companyID', auth.internalId);
-    params.append('account', auth.empId);
-    params.append('language', 'zh-tw');
-    params.append('code', code);
-
-    const response = await client104.post(`${BASE_URL}/Verification`, params.toString(), this.getAxiosConfig(auth.cookies));
-    const jsonObj = parser.parse(response.data);
-    
-    if (jsonObj.FunctionExecResult?.IsSuccess === true) {
-      const setCookie = response.headers['set-cookie'];
-      return setCookie ? setCookie.join('; ') : null;
+  private static async salaryRequest(
+    auth: AuthParams,
+    endpoint: 'Verification' | 'GetEmpSalaryYear' | 'GetEmpSalaryName' | 'GetEmpSalaryData',
+    fields: Record<string, string> = {}
+  ): Promise<any[]> {
+    const verify = endpoint === 'Verification';
+    const params = new URLSearchParams({
+      key: auth.token, groupUBINo: auth.companyId, companyID: auth.internalId, account: auth.empId,
+      ...(verify ? {} : fields), language: 'zh-tw', ...(verify ? fields : {})
+    });
+    const previous = auth.cookies;
+    const config = this.getAxiosConfig(previous);
+    Object.assign(config.headers, {
+      Accept: 'application/xml, text/xml, */*; q=0.01',
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'Accept-Language': 'zh-TW,zh-Hant;q=0.9',
+      'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+      Referer: config.headers.Origin + '/wfmobileweb/' + (verify ? 'verification.htm' : 'GetEmpSalarylist.htm')
+    });
+    // Never forward HR credentials to a redirect target.
+    config.maxRedirects = 0;
+    const fail = (reason: string, status = 502, upstreamStatus?: number): never => {
+      logger.warn({ msg: 'Salary request rejected', endpoint, reason, upstreamStatus, hasCookie: !!config.headers.Cookie });
+      throw Object.assign(new Error(reason), { status, salaryCode: reason });
+    };
+    const response = await client104.post(BASE_URL + '/' + endpoint, params.toString(), config)
+      .catch(err => {
+        const status = err.response?.status;
+        if (status === 401 || status === 403) return fail('SALARY_SESSION', 403, status);
+        return fail(status === 404 ? 'SALARY_NOT_FOUND' : 'SALARY_UPSTREAM', 502, status);
+      });
+    let result;
+    try { result = parser.parse(response.data)?.FunctionExecResult; }
+    catch { return fail('SALARY_FORMAT'); }
+    if (result?.IsSuccess === false) {
+      const message = String(result.ReturnMessage || '');
+      if (/登入|逾時|session|expired/i.test(message)) return fail('SALARY_SESSION', 403);
+      if (verify && /驗證碼.{0,8}(錯誤|不正確|不符)|invalid code|incorrect code/i.test(message))
+        return fail('SALARY_CODE', 422);
+      return fail('SALARY_REJECTED', 422);
     }
-    else throw new Error(jsonObj.FunctionExecResult?.ReturnMessage || 'Verification failed');
+    if (result?.IsSuccess !== true) return fail('SALARY_FORMAT');
+
+    const incoming = response.headers['set-cookie'];
+    const next = mergeCookies(previous, incoming);
+    logger.info({ msg: 'Salary session', endpoint, hasCookie: !!config.headers.Cookie,
+      receivedCookie: !!incoming?.length, changed: next !== (previous ?? '') });
+    if (next !== (previous ?? '')) {
+      auth.cookies = auth.saveCookies ? await auth.saveCookies(incoming) : next;
+    }
+    if (verify) return [];
+    let rows;
+    try { rows = JSON.parse(result.ReturnObject)?.Tables?.[0]?.Rows; }
+    catch { return fail('SALARY_FORMAT'); }
+    if (!Array.isArray(rows)) return fail('SALARY_FORMAT');
+    return rows;
   }
 
-  static async getSalaryYears(auth: AuthParams) {
-    const params = new URLSearchParams();
-    params.append('key', auth.token);
-    params.append('groupUBINo', auth.companyId);
-    params.append('companyID', auth.internalId);
-    params.append('account', auth.empId);
-    params.append('language', 'zh-tw');
-
-    const response = await client104.post(`${BASE_URL}/GetEmpSalaryYear`, params.toString(), this.getAxiosConfig(auth.cookies));
-    const jsonObj = parser.parse(response.data);
-    const rawJson = jsonObj.FunctionExecResult?.ReturnObject;
-    if (!rawJson) return [];
-    try { return JSON.parse(rawJson).Tables[0].Rows || []; } catch (e) { return []; }
+  static async verifySalaryCode(auth: AuthParams, code: string) {
+    await this.salaryRequest(auth, 'Verification', { code });
   }
 
-  static async getSalaryList(auth: AuthParams, year: string) {
-    const params = new URLSearchParams();
-    params.append('key', auth.token);
-    params.append('groupUBINo', auth.companyId);
-    params.append('companyID', auth.internalId);
-    params.append('account', auth.empId);
-    params.append('language', 'zh-tw');
-    params.append('year', year);
+  static getSalaryYears(auth: AuthParams) {
+    return this.salaryRequest(auth, 'GetEmpSalaryYear');
+  }
 
-    const response = await client104.post(`${BASE_URL}/GetEmpSalaryName`, params.toString(), this.getAxiosConfig(auth.cookies));
-    const jsonObj = parser.parse(response.data);
-    const rawJson = jsonObj.FunctionExecResult?.ReturnObject;
-    if (!rawJson) return [];
-    try { return JSON.parse(rawJson).Tables[0].Rows || []; } catch (e) { return []; }
+  static getSalaryList(auth: AuthParams, year: string) {
+    return this.salaryRequest(auth, 'GetEmpSalaryName', { year });
   }
 
   static async getSalaryDetail(auth: AuthParams, id: string) {
-    const params = new URLSearchParams();
-    params.append('key', auth.token);
-    params.append('groupUBINo', auth.companyId);
-    params.append('companyID', auth.internalId);
-    params.append('account', auth.empId);
-    params.append('language', 'zh-tw');
-    params.append('SALARY_CLOSE_ID', id);
-
-    const response = await client104.post(`${BASE_URL}/GetEmpSalaryData`, params.toString(), this.getAxiosConfig(auth.cookies));
-    const jsonObj = parser.parse(response.data);
-    const rawJson = jsonObj.FunctionExecResult?.ReturnObject;
-    if (!rawJson) throw new Error('No data');
-    try { 
-        const rows = JSON.parse(rawJson).Tables[0].Rows;
-        return rows.length > 0 ? rows[0].ShowData : '';
-    } catch (e) { return ''; }
+    const rows = await this.salaryRequest(auth, 'GetEmpSalaryData', { SALARY_CLOSE_ID: id });
+    return rows[0]?.ShowData ?? '';
   }
 
   static async getLeaveStatus(auth: AuthParams) {
