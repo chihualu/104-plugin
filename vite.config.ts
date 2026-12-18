@@ -12,8 +12,7 @@ export default defineConfig({
   },
   server: {
     port: 3002,
-    host: '0.0.0.0', // Allow access from external network/domain
-    allowedHosts: ['104.chihualu.com'], // Authorize the custom domain
+    host: '127.0.0.1',
     proxy: {
       '/api': {
         target: 'http://localhost:3000',
