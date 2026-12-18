@@ -14,7 +14,7 @@ export class DelegationService {
    * 規則：actor === target（本人），或存在一筆 active 且未過期的授權
    *       （granter = target, grantee = actor）。
    */
-  static async canActAs(actorLineUserId: string, targetLineUserId: string): Promise<boolean> {
+  static async canActAs(actorLineUserId: string, targetLineUserId: string, scope: string): Promise<boolean> {
     if (!actorLineUserId || !targetLineUserId) return false;
     if (actorLineUserId === targetLineUserId) return true; // 本人
 
@@ -22,7 +22,7 @@ export class DelegationService {
       prisma.userBinding.findUnique({ where: { lineUserId: actorLineUserId } }),
       prisma.userBinding.findUnique({ where: { lineUserId: targetLineUserId } }),
     ]);
-    if (!actor || !target) return false;
+    if (!actor?.encryptedToken || !target?.encryptedToken) return false;
 
     const now = new Date();
     const delegation = await prisma.delegation.findFirst({
@@ -30,6 +30,7 @@ export class DelegationService {
         granterId: target.id,
         granteeId: actor.id,
         active: true,
+        scopes: { has: scope },
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       },
     });
@@ -40,19 +41,20 @@ export class DelegationService {
    * 驗證 actor 可否操作 target，並回傳 target 的 UserBinding（否則 null）。
    * 比 canActAs 多回傳 binding，讓呼叫端不必再查一次 target（省一次 DB round-trip）。
    */
-  static async resolveActable(actorLineUserId: string, targetLineUserId: string) {
+  static async resolveActable(actorLineUserId: string, targetLineUserId: string, scope = 'schedule') {
     if (!actorLineUserId || !targetLineUserId) return null;
     const target = await prisma.userBinding.findUnique({ where: { lineUserId: targetLineUserId } });
-    if (!target) return null;
+    if (!target?.encryptedToken) return null;
     if (actorLineUserId === targetLineUserId) return target; // 本人
     const actor = await prisma.userBinding.findUnique({ where: { lineUserId: actorLineUserId } });
-    if (!actor) return null;
+    if (!actor?.encryptedToken) return null;
     const now = new Date();
     const delegation = await prisma.delegation.findFirst({
       where: {
         granterId: target.id,
         granteeId: actor.id,
         active: true,
+        scopes: { has: scope },
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       },
     });
@@ -63,7 +65,7 @@ export class DelegationService {
    * 被代理人(granter) 授權 操作者(grantee) 代為操作（由 granter 本人發起，知情同意）。
    * 雙方都必須已綁定本系統。
    */
-  static async grantDelegation(granterLineUserId: string, granteeLineUserId: string, expiresAt?: Date | null) {
+  static async grantDelegation(granterLineUserId: string, granteeLineUserId: string, expiresAt: Date | null, scopes: string[]) {
     if (granterLineUserId === granteeLineUserId) {
       throw new Error('不可授權給自己');
     }
@@ -71,13 +73,14 @@ export class DelegationService {
       prisma.userBinding.findUnique({ where: { lineUserId: granterLineUserId } }),
       prisma.userBinding.findUnique({ where: { lineUserId: granteeLineUserId } }),
     ]);
-    if (!granter) throw new Error('授權人尚未綁定');
-    if (!grantee) throw new Error('被授權人尚未綁定本系統，請對方先完成綁定');
+    if (!granter?.encryptedToken) throw new Error('授權人尚未綁定');
+    if (granter.companyId !== grantee?.companyId || granter.internalCompanyId !== grantee?.internalCompanyId) throw new Error('限同公司授權');
+    if (!grantee?.encryptedToken) throw new Error('被授權人尚未綁定本系統，請對方先完成綁定');
 
     return prisma.delegation.upsert({
       where: { granterId_granteeId: { granterId: granter.id, granteeId: grantee.id } },
-      update: { active: true, expiresAt: expiresAt ?? null },
-      create: { granterId: granter.id, granteeId: grantee.id, active: true, expiresAt: expiresAt ?? null },
+      update: { active: true, scopes, expiresAt: expiresAt ?? null },
+      create: { granterId: granter.id, granteeId: grantee.id, active: true, scopes, expiresAt: expiresAt ?? null },
     });
   }
 
@@ -85,17 +88,17 @@ export class DelegationService {
    * 以「同公司員編」指定被授權人並授權（granter 由 lineUserId 識別、本人發起）。
    * 比 grantDelegation 多一層 empId→使用者解析，方便前端用員編指定同事。
    */
-  static async grantByEmpId(granterLineUserId: string, granteeEmpId: string, expiresAt?: Date | null) {
+  static async grantByEmpId(granterLineUserId: string, granteeEmpId: string, expiresAt: Date | null, scopes: string[]) {
     const granter = await prisma.userBinding.findUnique({ where: { lineUserId: granterLineUserId } });
     if (!granter) throw new Error('授權人尚未綁定');
     if (granter.empId === granteeEmpId) throw new Error('不可授權給自己');
 
     const grantee = await prisma.userBinding.findFirst({
-      where: { companyId: granter.companyId, empId: granteeEmpId },
+      where: { companyId: granter.companyId, internalCompanyId: granter.internalCompanyId, empId: granteeEmpId, encryptedToken: { not: '' } },
     });
     if (!grantee) throw new Error('找不到該員編的已綁定同事（對方需先完成綁定本系統）');
 
-    return this.grantDelegation(granterLineUserId, grantee.lineUserId, expiresAt);
+    return this.grantDelegation(granterLineUserId, grantee.lineUserId, expiresAt, scopes);
   }
 
   /**
@@ -128,6 +131,7 @@ export class DelegationService {
     return rows.map(r => ({
       granteeLineUserId: r.grantee.lineUserId,
       granteeEmpId: r.grantee.empId,
+      scopes: r.scopes,
       expiresAt: r.expiresAt,
       createdAt: r.createdAt,
     }));
@@ -153,6 +157,7 @@ export class DelegationService {
       granterLineUserId: r.granter.lineUserId,
       granterEmpId: r.granter.empId,
       granterCompanyId: r.granter.companyId,
+      scopes: r.scopes,
       expiresAt: r.expiresAt,
     }));
   }

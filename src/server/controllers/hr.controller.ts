@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { PrismaClient } from '@prisma/client';
 import { Request, Response, NextFunction } from 'express';
 import { HRService } from '../services/hr.service';
@@ -5,25 +6,15 @@ import { CompanyService } from '../services/company.service';
 import { DelegationService } from '../services/delegation.service';
 import { SchedulerService } from '../services/scheduler.service';
 import { CheckInRequestSchema, CheckInNowRequestSchema, SalaryVerifySchema, ApproveRequestSchema, LineUserIdSchema, YearSchema, MonthSchema, SalaryIdSchema } from '../schemas/api.schema';
-import axios from 'axios';
 
 const prisma = new PrismaClient();
-const SCHEDULER_URL = process.env.SCHEDULER_URL || 'http://localhost:4000';
 
 export class HRController {
-
-  private static async notifyGoScheduler(taskId: number) {
-    try {
-        await axios.post(`${SCHEDULER_URL}/tasks/sync`, { taskId });
-    } catch (e: any) {
-        // logger.error({ msg: 'Failed to notify Go scheduler', taskId, error: e.message });
-    }
-  }
 
   // 授權檢查：本人或已被授權者，可「以 lineUserId 身分」操作。
   // 注意：薪資相關端點不使用此檢查，維持「僅本人」。
   private static async canAct(req: Request, lineUserId: string): Promise<boolean> {
-    return !!req.user && await DelegationService.canActAs(req.user.lineUserId, lineUserId);
+    return !!req.user && await DelegationService.canActAs(req.user.lineUserId, lineUserId, req.path.startsWith('/audit/') ? 'audit' : req.path.startsWith('/check-in') ? 'checkin' : 'attendance');
   }
   
   static async checkIn(req: Request, res: Response, _next: NextFunction) {
@@ -36,13 +27,16 @@ export class HRController {
         res.setHeader('Content-Type', 'application/x-ndjson');
         res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Connection', 'keep-alive');
+        // 權限檢查通過就先送出標頭：後續（讀綁定、查表單 ID）可能要等 104 好幾秒，
+        // 前端靠「多久內收到回應」判斷連線是否卡住。之後的失敗一律走串流內的 {type:'error'}。
+        res.flushHeaders();
 
         await HRService.applyCheckIn(lineUserId, payload, (data) => {
             res.write(JSON.stringify(data) + '\n');
         }, req.user?.lineUserId);
         res.end();
     } catch (e: any) {
-        if (!res.headersSent) res.status(400).json({ success: false, message: e.message });
+        if (!res.headersSent) res.status(e.status || 400).json({ success: false, message: e.message });
         else res.write(JSON.stringify({ type: 'error', message: e.message }) + '\n');
         res.end();
     }
@@ -55,24 +49,6 @@ export class HRController {
         if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
         await HRService.checkInNow(lineUserId, payload, req.user?.lineUserId);
         res.json({ success: true });
-    } catch (e) { next(e); }
-  }
-
-  static async executeScheduledTask(req: Request, res: Response, next: NextFunction) {
-    try {
-        const { taskId } = req.body;
-        if (!taskId) return res.status(400).json({ success: false, message: 'Missing taskId' });
-        
-        // Security check: Only allow from localhost or specific internal secret
-        // For simplicity in this demo, we check if it's localhost
-        const remoteIp = req.socket.remoteAddress;
-        if (remoteIp !== '127.0.0.1' && remoteIp !== '::1' && remoteIp !== '::ffff:127.0.0.1') {
-            // logger.warn(`Unauthorized internal API call from ${remoteIp}`);
-            // return res.status(403).json({ success: false, message: 'Forbidden: Internal only' });
-        }
-
-        const result = await HRService.executeScheduledTask(taskId);
-        res.json(result);
     } catch (e) { next(e); }
   }
 
@@ -187,13 +163,16 @@ export class HRController {
         res.setHeader('Content-Type', 'application/x-ndjson');
         res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Connection', 'keep-alive');
+        // 權限檢查通過就先送出標頭：後續（讀綁定、查表單 ID）可能要等 104 好幾秒，
+        // 前端靠「多久內收到回應」判斷連線是否卡住。之後的失敗一律走串流內的 {type:'error'}。
+        res.flushHeaders();
 
         await HRService.approveWorkflows(lineUserId, approvalKeys, (data) => {
             res.write(JSON.stringify(data) + '\n');
         }, req.user?.lineUserId);
         res.end();
     } catch (e: any) {
-        if (!res.headersSent) res.status(400).json({ success: false, message: e.message });
+        if (!res.headersSent) res.status(e.status || 400).json({ success: false, message: e.message });
         else res.write(JSON.stringify({ type: 'error', message: e.message }) + '\n');
         res.end();
     }
@@ -211,30 +190,58 @@ export class HRController {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
         const status = req.query.status ? (req.query.status as string).split(',') : undefined; // e.g. PENDING
         const cursor = req.query.cursor ? parseInt(req.query.cursor as string) : undefined;
-        const limit = req.query.limit ? parseInt(req.query.limit as string) : 20;
+        const limit = z.coerce.number().int().min(1).max(100).parse(req.query.limit ?? 20);
 
         const user = await DelegationService.resolveActable(req.user?.lineUserId, lineUserId);
         if (!user) return res.status(403).json({ success: false, message: 'Forbidden: 無權操作此帳號或對方未綁定' });
 
+        if (req.query.calendar === '1') {
+            const upcoming = await prisma.scheduledTask.findMany({
+                where: { userId: user.id, status: { in: ['PENDING','RUNNING','UNKNOWN','COMPLETED','FAILED','EXPIRED'] },
+                  scheduledAt: { gte: new Date(Date.now() - 93 * 86400000) } },
+                select: { scheduledAt: true, kind: true, status: true }
+            });
+            return res.json({ success: true, data: upcoming });
+        }
         const where: any = { userId: user.id };
+        if (req.query.taskId) where.id = z.coerce.number().int().positive().parse(req.query.taskId);
         if (status) {
             if (status.includes('HISTORY')) {
-                where.status = { in: ['COMPLETED', 'FAILED', 'EXPIRED'] };
+                where.status = { in: ['COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'UNKNOWN'] };
             } else {
-                where.status = { in: status };
+                where.status = { in: status.includes('PENDING') ? [...status, 'RUNNING'] : status };
             }
         }
 
         const tasks = await prisma.scheduledTask.findMany({
             where,
-            orderBy: { scheduledAt: status?.includes('PENDING') ? 'asc' : 'desc' }, // Pending: asc, History: desc
+            orderBy: status?.includes('PENDING')
+                ? [{ scheduledAt: 'asc' }, { id: 'asc' }]
+                : [{ updatedAt: 'desc' }, { id: 'desc' }],
             take: limit,
             skip: cursor ? 1 : 0,
             cursor: cursor ? { id: cursor } : undefined,
         });
 
         const nextCursor = tasks.length === limit ? tasks[tasks.length - 1].id : undefined;
-
+        const triggerLogs = (status?.includes('HISTORY') || req.query.taskId) && tasks.length > 0
+            ? await prisma.usageLog.findMany({
+                where: {
+                    userId: user.id,
+                    action: 'SCHEDULE_TRIGGER',
+                    details: { in: tasks.map(task => String(task.id)) },
+                },
+                orderBy: { createdAt: 'asc' },
+                select: { details: true, createdAt: true },
+            })
+            : [];
+        const triggerTimes = new Map<string, Date[]>();
+        for (const log of triggerLogs) {
+            if (!log.details) continue;
+            const dates = triggerTimes.get(log.details) || [];
+            dates.push(log.createdAt);
+            triggerTimes.set(log.details, dates);
+        }
         // Fetch config only if it's the first page/init load (optional, but good for frontend)
         let defaultLocation = undefined;
         if (!cursor) {
@@ -246,12 +253,42 @@ export class HRController {
         res.json({ 
             success: true, 
             data: {
-                tasks,
+                tasks: tasks.map(task => ({
+                    ...task,
+                    firstTriggeredAt: task.triggeredAt ?? triggerTimes.get(String(task.id))?.[0] ?? null,
+                    attempts: triggerTimes.get(String(task.id)) || [],
+                })),
                 nextCursor,
                 defaultLocation
             }
         });
     } catch (e) { next(e); }
+  }
+
+  static async classifySchedule(req: Request, res: Response) {
+    const { id, kind } = z.object({
+      id: z.number().int().positive(), kind: z.enum(['CHECK_IN','CHECK_OUT'])
+    }).parse(req.body);
+    const owner = req.user.bindingId;
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "UserBinding" WHERE id = ${owner} FOR UPDATE`;
+      const task = await tx.scheduledTask.findFirst({
+        where: { id, userId: owner, kind: null, status: { in: ['PENDING','COMPLETED'] } }
+      });
+      if (!task) throw Object.assign(new Error('任務已變更或需由本人核對'), { status: 409 });
+      const local = new Date(task.scheduledAt.getTime() + 28800000).toISOString().slice(0,10);
+      const start = Date.parse(local + 'T00:00:00+08:00');
+      const conflict = await tx.scheduledTask.count({ where: {
+        userId: owner, kind, status: { in: ['PENDING','RUNNING','COMPLETED'] },
+        scheduledAt: { gte: new Date(start), lt: new Date(start + 86400000) }
+      } });
+      if (conflict) throw Object.assign(new Error('同日已有此類型預約'), { status: 409 });
+      // Keep the original completion timestamp for historical records.
+      await tx.scheduledTask.update({ where: { id, kind: null, status: task.status },
+        data: { kind, updatedAt: task.updatedAt } });
+      await tx.usageLog.create({ data: { userId: owner, actorUserId: owner, action: 'CLASSIFY', count: 1, details: id + ':' + kind } });
+    });
+    res.sendStatus(204);
   }
 
   static async createSchedules(req: Request, res: Response, next: NextFunction) {
@@ -262,92 +299,104 @@ export class HRController {
         const user = await DelegationService.resolveActable(req.user?.lineUserId, lineUserId);
         if (!user) return res.status(403).json({ success: false, message: 'Forbidden: 無權操作此帳號或對方未綁定' });
 
-        // Server-side per-day limit (max 2 per day: in + out). Callers can bypass
-        // the UI, so enforce it here at least per-request.
-        if (Array.isArray(schedules)) {
-            const perDay: Record<string, number> = {};
-            for (const s of schedules) {
-                perDay[s.date] = (perDay[s.date] || 0) + 1;
-                if (perDay[s.date] > 2) {
-                    return res.status(400).json({ success: false, message: `${s.date} 單日預約超過上限（每日最多 2 筆）` });
-                }
+        const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+        const entries = z.array(z.object({
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          type: z.enum(['CHECK_IN', 'CHECK_OUT']),
+          timeRange: z.tuple([clock, clock]),
+          lat: z.number().min(-90).max(90),
+          lng: z.number().min(-180).max(180)
+        })).min(1).max(124).parse(schedules);
+        const actor = await prisma.userBinding.findUniqueOrThrow({
+          where: { lineUserId: req.user.lineUserId }, select: { id: true }
+        });
+        const tasks = await prisma.$transaction(async tx => {
+          // Serialize submissions for this account, including delegated requests.
+          await tx.$queryRaw`SELECT id FROM "UserBinding" WHERE id = ${user.id} FOR UPDATE`;
+          const locked = await tx.userBinding.findUniqueOrThrow({ where: { id: user.id } });
+          if (!locked.encryptedToken || locked.sessionVersion !== user.sessionVersion) {
+            throw Object.assign(new Error('綁定已變更，請重新整理'), { status: 409 });
+          }
+          if (actor.id !== user.id && !await tx.delegation.findFirst({ where: {
+            granteeId: actor.id, granterId: user.id, active: true, scopes: { has: 'schedule' },
+            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }]
+          } })) throw Object.assign(new Error('代理權已失效'), { status: 403 });
+          const first = entries.map(s => s.date).sort()[0];
+          if (!Number.isFinite(Date.parse(first))) throw Object.assign(new Error('預約日期無效'), { status: 400 });
+          const existing = await tx.scheduledTask.findMany({
+            where: { userId: user.id, status: { in: ['PENDING','RUNNING','COMPLETED','UNKNOWN'] },
+              scheduledAt: { gte: new Date(first + 'T00:00:00+08:00') } },
+            select: { kind: true, scheduledAt: true, status: true }
+          });
+          const occupied = new Set<string>();
+          const uncertain = new Map<string, string[]>();
+          for (const task of existing) {
+            const local = new Date(task.scheduledAt.getTime() + 28800000).toISOString();
+            const date = local.slice(0, 10);
+            if (task.kind && task.status !== 'UNKNOWN') occupied.add(date + task.kind);
+            else uncertain.set(date, [...(uncertain.get(date) || []), local.slice(11, 19)]);
+          }
+          const created = [];
+          for (const entry of entries) {
+            const { date, type, timeRange: [from, to] } = entry;
+            const start = Date.parse(date + 'T' + from + ':00+08:00');
+            const end = Date.parse(date + 'T' + to + ':00+08:00');
+            const bad = !Number.isFinite(start) || new Date(start + 28800000).toISOString().slice(0,10) !== date;
+            if (bad || end <= start || end <= Date.now()) {
+              throw Object.assign(new Error(date + ' 時段無效或已過期，整批未建立'), { status: 400 });
             }
+            if (uncertain.has(date)) {
+              throw Object.assign(new Error(date + ' 有舊預約或待確認紀錄 ' + uncertain.get(date)!.join('、') + '，請先核對。整批未建立'), { status: 409 });
+            }
+            if (occupied.has(date + type)) {
+              throw Object.assign(new Error(date + (type === 'CHECK_IN' ? ' 上班' : ' 下班') + '已預約，整批未建立'), { status: 409 });
+            }
+            occupied.add(date + type);
+            const earliest = Math.max(start, Date.now());
+            const scheduledAt = new Date(earliest + Math.floor(Math.random() * (end - earliest)));
+            created.push(await tx.scheduledTask.create({ data: {
+              userId: user.id, actorId: actor.id, kind: type, scheduledAt,
+              lat: entry.lat + (Math.random() - 0.5) * 0.00018,
+              lng: entry.lng + (Math.random() - 0.5) * 0.00018
+            }}));
+          }
+          await tx.notice.createMany({ data: created.map(task => ({
+            owner: user.id, taskId: task.id, event: 'created', channel: 'inbox', outcome: '站內',
+            body: '建立預約 ' + task.scheduledAt.toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })
+          })) });
+          return created;
+        });
+        for (const task of tasks) {
+            // 同程序直接排入計時器。落在前瞻視窗外的任務不必處理——排程器每分鐘掃描時
+            // 自然會撈到，所以跨月預約也不需要任何特別處理。
+            SchedulerService.onTaskCreated(task.id, task.scheduledAt);
         }
 
-        const tasksData = [];
-
-        for (const s of schedules) {
-            const dateStr = s.date; // YYYY-MM-DD
-            const [startStr, endStr] = s.timeRange;
-            
-            // Construct Date objects
-            const startDate = new Date(`${dateStr}T${startStr}:00`);
-            const endDate = new Date(`${dateStr}T${endStr}:00`);
-            
-            if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) continue;
-
-            // Randomize Logic
-            // Calculate difference in milliseconds
-            const diff = endDate.getTime() - startDate.getTime();
-            // Generate random offset (0 to diff)
-            // We ensure we don't exceed the end time, but also include seconds randomness implicitly
-            // Since diff is in ms, Math.random() * diff gives random ms.
-            const randomOffset = Math.floor(Math.random() * diff);
-            const scheduledAt = new Date(startDate.getTime() + randomOffset);
-
-            // Randomize Location (approx 10 meters radius)
-            // 1 meter is roughly 0.000009 degrees lat/lng
-            // 10 meters is roughly 0.00009 degrees
-            const offsetLat = (Math.random() - 0.5) * 0.00018; 
-            const offsetLng = (Math.random() - 0.5) * 0.00018; 
-            const finalLat = s.lat + offsetLat;
-            const finalLng = s.lng + offsetLng;
-
-            // Note: a per-day "max 2" limit was considered but is NOT enforced here —
-            // the batch isn't committed yet, so a DB count can't see in-flight inserts.
-            // The UI limits selection to in/out per day; we rely on that for now.
-
-            // We are processing a batch. If the user selected 2 types (in/out) for the same day,
-            // we need to account for what we are about to insert in this transaction too.
-            // But since we commit all at once or handle errors, let's just check DB + current batch buffer?
-            // Actually, `count` checks DB. If we insert multiple for same day in this loop, we should track it.
-            // However, simpliest is to check DB. Since this is one request, the user likely sends [In, Out] for Day 1.
-            // If DB has 0, we allow 2. If DB has 1, we allow 1.
-            // Let's assume the user is smart or the UI limits it. 
-            // Strict check:
-            // This loop iterates per schedule item. If user sends [Day1 In, Day1 Out], first iter sees 0 count. Second iter sees 0 count (because not committed yet).
-            // We should use a Map to track pending inserts count per day if we want strictness.
-            
-            // Simplified: Just allow insert. The user can cancel if they made a mistake.
-            // Or, we check duplicates strictly.
-            
-            // Check for duplicate time (approximate, e.g. same day same type? No type in DB).
-            // Just check if there is already a PENDING task for this day roughly?
-            // Let's rely on the user for now, but prevent exact duplicate execution time?
-            // Actually the requirement was "Limit 2 per day".
-            // Since we are inserting, we can't easily check against "to be inserted".
-            // Let's Skip strict "2 per day" check inside the loop for performance/complexity trade-off,
-            // OR simple check:
-            
-            tasksData.push({
-                userId: user.id,
-                scheduledAt: scheduledAt,
-                lat: finalLat,
-                lng: finalLng,
-                status: 'PENDING'
-            });
-        }
-
-        // Optional: Re-check limits before createMany? 
-        // Let's just create. The user interface limits selection to In/Out per day.
-        
-        for (const data of tasksData) {
-            const task = await prisma.scheduledTask.create({ data });
-            HRController.notifyGoScheduler(task.id); // Async notification
-        }
-
-        res.json({ success: true });
+        res.json({ success: true, created: tasks.length });
     } catch (e) { next(e); }
+  }
+
+  private static async cancelPending(userId: number, actorUid: string, taskId?: number) {
+    return prisma.$transaction(async tx => {
+      const actor = await tx.userBinding.findUniqueOrThrow({ where: { lineUserId: actorUid } });
+      const targets = await tx.scheduledTask.findMany({
+        where: { userId, id: taskId, status: 'PENDING' }, select: { id: true, scheduledAt: true }
+      });
+      const ids: number[] = [];
+      for (const task of targets) {
+        const changed = await tx.scheduledTask.updateMany({
+          where: { id: task.id, userId, status: 'PENDING' },
+          data: { status: 'CANCELLED', cancelledBy: actor.id, retryAt: null }
+        });
+        if (!changed.count) continue;
+        ids.push(task.id);
+        await tx.notice.create({ data: {
+          owner: userId, taskId: task.id, event: 'cancelled', channel: 'inbox', outcome: '站內',
+          body: '取消預約 ' + task.scheduledAt.toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })
+        } });
+      }
+      return ids;
+    });
   }
 
   static async cancelSchedule(req: Request, res: Response, next: NextFunction) {
@@ -356,12 +405,9 @@ export class HRController {
         const user = await DelegationService.resolveActable(req.user?.lineUserId, lineUserId);
         if (!user) return res.status(403).json({ success: false, message: 'Forbidden: 無權操作此帳號或對方未綁定' });
 
-        const task = await prisma.scheduledTask.update({
-            where: { id: taskId, userId: user.id },
-            data: { status: 'CANCELLED' }
-        });
-
-        HRController.notifyGoScheduler(task.id);
+        const ids = await HRController.cancelPending(user.id, req.user.lineUserId, z.number().int().parse(taskId));
+        if (!ids.length) return res.status(409).json({ message: '任務狀態已變更' });
+        SchedulerService.cancel(taskId);
 
         res.json({ success: true });
     } catch (e) { next(e); }
@@ -373,19 +419,8 @@ export class HRController {
         const user = await DelegationService.resolveActable(req.user?.lineUserId, lineUserId);
         if (!user) return res.status(403).json({ success: false, message: 'Forbidden: 無權操作此帳號或對方未綁定' });
 
-        const pendingTasks = await prisma.scheduledTask.findMany({
-            where: { userId: user.id, status: 'PENDING' },
-            select: { id: true }
-        });
-
-        await prisma.scheduledTask.updateMany({
-            where: { userId: user.id, status: 'PENDING' },
-            data: { status: 'CANCELLED' }
-        });
-
-        for (const t of pendingTasks) {
-            HRController.notifyGoScheduler(t.id);
-        }
+        const ids = await HRController.cancelPending(user.id, req.user.lineUserId);
+        SchedulerService.cancelMany(ids);
 
         res.json({ success: true });
     } catch (e) { next(e); }

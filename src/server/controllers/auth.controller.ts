@@ -1,3 +1,5 @@
+import { setSession } from '../middleware/session';
+import { isAdmin } from '../middleware/lineIdentity';
 import { Request, Response, NextFunction } from 'express';
 import { AuthService } from '../services/auth.service';
 import { BindRequestSchema, LineUserIdSchema, GroupUBINoSchema } from '../schemas/api.schema';
@@ -8,15 +10,17 @@ export class AuthController {
     try {
       const payload = BindRequestSchema.parse(req.body);
       const result = await AuthService.bindUser(payload.lineUserId, payload);
-      res.json({ success: true, ...result });
+      setSession(res, result.token);
+      res.json({ success: true, message: result.message });
     } catch (e) { next(e); }
   }
 
   static async checkBinding(req: Request, res: Response, next: NextFunction) {
     try {
       const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
-      const data = await AuthService.getBindingStatus(lineUserId);
-      res.json({ success: true, data });
+      const { token, ...data } = await AuthService.getBindingStatus(lineUserId);
+      if (!res.locals.sessionToken) setSession(res, token);
+      res.json({ success: true, data: { ...data, admin: isAdmin(lineUserId) } });
     } catch (e) { next(e); }
   }
 

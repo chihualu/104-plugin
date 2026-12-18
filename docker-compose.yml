@@ -1,46 +1,54 @@
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
 services:
   app:
     container_name: 104-plugin-app
     build:
       context: .
       dockerfile: Dockerfile.server
+      # 前端 build 時需要的 VITE_*（從 .env 帶入；.env 本身不會被複製進映像）
+      args:
+        - VITE_LIFF_ID=${VITE_LIFF_ID}
+        - VITE_LINE_BOT_ID=${VITE_LINE_BOT_ID}
     restart: always
+    image: 104-plugin-app:latest
+    logging: *logging
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     ports:
-      - "3000:3000"
-    env_file:
-      - .env
+      - "127.0.0.1:3000:3000"
     environment:
-      # 強制指定 DATABASE_URL，因為 Docker 內部的 host 是 db
-      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
-      # 通知 Go Scheduler 的位址 (Docker 內部 hostname)
-      - SCHEDULER_URL=http://scheduler:4000
+      - LIFF_ID=${LIFF_ID:-}
+      - LINE_CHANNEL_SECRET=${LINE_CHANNEL_SECRET:-}
+      - LINE_CHANNEL_ACCESS_TOKEN=${LINE_CHANNEL_ACCESS_TOKEN:-}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - JWT_SECRET=${JWT_SECRET:-}
+      - ADMIN_LINE_IDS=${ADMIN_LINE_IDS:-}
+      - VAPID_SUBJECT=${VAPID_SUBJECT:-}
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET:-}
+      - PORT=3000
+      # Docker 內部的 DB host 是 db，不是 localhost
+      - DATABASE_URL=postgresql://ehr_runtime:${APP_DB_PASSWORD:?missing app password}@db:5432/${POSTGRES_DB}?schema=public
+      # 排程計時、每日清理、25 號月檢查都在這個程序內（SchedulerService），
+      # 不再有獨立的 Go scheduler 服務，也不需要 SCHEDULER_URL / NODE_SERVER_URL。
+      # cron 已在程式內指定 Asia/Taipei，TZ 只影響 log 時間顯示。
+      - TZ=Asia/Taipei
     volumes:
-      # 執行期可覆寫設定（編輯主機 ./config/104.config.json 免重建映像）
-      - ./config:/app/config
-    depends_on:
-      db:
-        condition: service_healthy
-      scheduler:
-        condition: service_started
-    networks:
-      - app-network
-
-  scheduler:
-    container_name: 104-plugin-scheduler
-    build: 
-      context: ./src/scheduler-go
-      dockerfile: Dockerfile
-    restart: always
-    ports:
-      - "4000:4000"
-    env_file:
-      - .env
-    environment:
-      # 強制指定 DATABASE_URL (Host=db)
-      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-      - SCHEDULER_PORT=4000
-      # 觸發 Node.js 的位址 (Host=app)
-      - NODE_SERVER_URL=http://app:3000
+      # 執行期可覆寫設定（編輯主機 ./config/104.config.json 免重建映像）。
+      # 注意：這個目錄必須存在且含 104.config.json，否則會蓋掉映像內的設定變成空目錄。
+      - ./config:/app/config:ro
+    healthcheck:
+      # node 一定在（映像就是 node:24-alpine），不必額外裝 curl/wget。
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     depends_on:
       db:
         condition: service_healthy
@@ -48,15 +56,24 @@ services:
       - app-network
 
   db:
-    image: postgres:18-alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    image: 104-plugin-postgres:18.7-sec1
+    security_opt: [no-new-privileges:true]
+    logging: *logging
     container_name: 104-plugin-db
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      TZ: Asia/Taipei
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # postgres:18+ 的映像改了慣例：掛載點要是 /var/lib/postgresql（不是 .../data），
+      # 資料會放在版本專屬子目錄（/var/lib/postgresql/18/docker），方便日後 pg_upgrade。
+      # 沿用舊的 .../data 掛法在 18 上會直接啟動失敗。
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
@@ -65,8 +82,40 @@ services:
     networks:
       - app-network
 
+  backup:
+    image: 104-plugin-postgres:18.7-sec1
+    security_opt: [no-new-privileges:true]
+    logging: *logging
+    profiles: ["backup"]
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: ehr_backup
+      PGPASSWORD: ${BACKUP_DB_PASSWORD:?missing backup password}
+      PGDATABASE: ${POSTGRES_DB}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    volumes:
+      - db_backups:/backups
+      - ./scripts/backup.sh:/backup.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
+
+  migrate:
+    profiles: ["maintenance"]
+    image: 104-plugin-app:latest
+    networks: [app-network]
+    environment:
+      DATABASE_URL: postgresql://ehr_migrate:${MIGRATION_DB_PASSWORD:?missing migration password}@db:5432/${POSTGRES_DB}?schema=public
+    command: ["node", "node_modules/prisma/build/index.js", "migrate", "deploy"]
+
 volumes:
   postgres_data:
+    external: true
+    name: ${EHR_VOLUME:?missing database volume}
+  db_backups:
 
 networks:
   app-network:

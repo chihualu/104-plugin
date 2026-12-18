@@ -1,9 +1,17 @@
-import DOMPurify from 'dompurify';
+import { SalarySlip, type SalaryDetail } from './SalarySlip';
 import { useState } from 'react';
 import { NavBar, Form, Input, Button, Toast, Tabs, AutoCenter, Card, Grid } from 'antd-mobile';
-import { LoopOutline, CheckShieldOutline, PayCircleOutline, BillOutline, CloseOutline } from 'antd-mobile-icons';
+import { LoopOutline, CheckShieldOutline, PayCircleOutline, BillOutline } from 'antd-mobile-icons';
 import axios from 'axios';
-import './SalaryPage_Modern.css';
+
+const messages: Record<string, string> = {
+  SALARY_CODE: '驗證碼不正確，請確認後再試',
+  SALARY_SESSION: '104 薪資存取未獲授權，請重新驗證',
+  SALARY_NOT_FOUND: '104 薪資服務回傳 404，請稍後再試',
+  SALARY_FORMAT: '104 薪資回應格式異常，請稍後再試',
+  SALARY_REJECTED: '104 未接受這次請求，請確認驗證狀態',
+  SALARY_UPSTREAM: '104 薪資服務暫時無法使用，請稍後再試'
+};
 
 interface Props {
   lineUserId: string;
@@ -18,9 +26,20 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [loadingSummary, setLoadingSummary] = useState(false);
-  const [selectedDetail, setSelectedDetail] = useState<{ title: string, items: any[], html: string } | null>(null);
+  const [selectedDetail, setSelectedDetail] = useState<SalaryDetail | null>(null);
   const [, setLoadingDetail] = useState(false);
   
+  const reportFailure = (err: unknown, fallback: string) => {
+    const response = axios.isAxiosError(err) ? err.response : undefined;
+    const reason = response?.data?.code;
+    if (reason === 'SALARY_SESSION') {
+      setSelectedDetail(null);
+      setStep('VERIFY');
+    }
+    Toast.show({ icon: 'fail', content: response?.status === 429
+      ? '操作太頻繁，請稍後再試' : messages[reason] || fallback });
+  };
+
   // 1. Verify
   const onVerify = async (values: any) => {
     setLoading(true);
@@ -32,7 +51,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
         fetchYears();
       }
     } catch (err) {
-      Toast.show({ icon: 'fail', content: '驗證失敗，請確認驗證碼' });
+      reportFailure(err, '無法完成驗證，請稍後再試');
       setLoading(false);
     }
   };
@@ -59,7 +78,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
         }
       }
     } catch (err) {
-      Toast.show('取得年份失敗');
+      reportFailure(err, '取得年份失敗');
       setLoading(false);
     }
   };
@@ -76,7 +95,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
       .then(res => {
         if (res.data.success) setSalaryList(res.data.data);
       })
-      .catch(() => Toast.show('取得薪資單失敗'))
+      .catch(err => reportFailure(err, '取得薪資單失敗'))
       .finally(() => setLoading(false));
 
     axios.get(`/api/salary/summary?lineUserId=${lineUserId}&year=${year}`)
@@ -99,7 +118,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
         Toast.clear();
       }
     } catch (err) {
-      Toast.show({ icon: 'fail', content: '讀取詳情失敗' });
+      reportFailure(err, '讀取詳情失敗');
     } finally {
       setLoadingDetail(false);
     }
@@ -211,80 +230,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
         </div>
       )}
 
-      {/* Custom Full Screen Detail Overlay */}
-      {selectedDetail && (
-        <div style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            zIndex: 1000,
-            background: 'var(--color-background)',
-            display: 'flex',
-            flexDirection: 'column'
-        }}>
-            <div style={{ 
-                padding: '16px', 
-                background: 'var(--adm-card-background)', 
-                borderBottom: '1px solid rgba(0,0,0,0.05)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.02)'
-            }}>
-                <div style={{ fontSize: 18, fontWeight: 'bold' }}>{selectedDetail.title}</div>
-                <div onClick={() => setSelectedDetail(null)} style={{ padding: 4 }}>
-                    <CloseOutline fontSize={24} />
-                </div>
-            </div>
-            
-            <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
-                {selectedDetail.items && selectedDetail.items.length > 0 ? (
-                    <Card style={{ borderRadius: 12 }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            {selectedDetail.items.map((item: any, idx: number) => (
-                                <div key={idx} style={{ 
-                                    display: 'flex', 
-                                    justifyContent: 'space-between', 
-                                    alignItems: 'center',
-                                    padding: '12px 0',
-                                    borderBottom: idx !== selectedDetail.items.length - 1 ? '1px solid rgba(0,0,0,0.05)' : 'none',
-                                    width: '100%'
-                                }}>
-                                    <div style={{ 
-                                        color: 'var(--color-text-secondary)', 
-                                        fontWeight: 'bold', 
-                                        flex: 1, 
-                                        marginRight: 16, 
-                                        wordBreak: 'break-word',
-                                        minWidth: 0 
-                                    }}>
-                                        {item.label}
-                                    </div>
-                                    <div style={{ 
-                                        fontWeight: 'bold', 
-                                        fontSize: 16,
-                                        color: item.type === 'deduction' ? 'var(--adm-color-danger)' : 
-                                            item.type === 'earning' ? 'var(--color-primary)' : 'var(--color-text)',
-                                        flexShrink: 0,
-                                        textAlign: 'right',
-                                        maxWidth: '40%'
-                                    }}>
-                                        {item.value}
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    </Card>
-                ) : (
-                    <Card style={{ borderRadius: 12 }}>
-                        <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(selectedDetail.html) }} />
-                    </Card>
-                )}
-            </div>
-        </div>
-      )}
+      {selectedDetail && <SalarySlip detail={selectedDetail} onClose={() => setSelectedDetail(null)} />}
     </div>
   );
 }

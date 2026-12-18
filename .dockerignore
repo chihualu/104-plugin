@@ -1,0 +1,12 @@
+# 映像內由 npm ci 安裝相依套件；本機（Windows）的 node_modules 一旦被 COPY . . 蓋進去，
+# vite/rollup 版本會和 lock 檔對不上，原生 binary 也是錯的平台，前端 build 會直接失敗。
+**/node_modules
+dist
+.git
+.env
+.env.*
+!.env.example
+*.log
+config/104.config.json
+*.dump
+*.tar

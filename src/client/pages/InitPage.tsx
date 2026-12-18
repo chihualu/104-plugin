@@ -8,10 +8,11 @@ interface Props {
 export default function InitPage({ debugMsg }: Props) {
   return (
     <div style={{ minHeight: '100vh', background: 'var(--color-background)' }}>
-      <FullScreenLoading text='系統初始化中...' />
+      {!debugMsg.includes('登出') && !debugMsg.includes('失敗') && !debugMsg.startsWith('Error') &&
+        <FullScreenLoading text='系統初始化中...' />}
       <div style={{ 
         position: 'fixed', 
-        bottom: 40, 
+        bottom: 40, zIndex: 10000,
         left: 0, 
         right: 0, 
         textAlign: 'center', 

@@ -1,41 +1,23 @@
-import crypto from 'crypto';
-import dotenv from 'dotenv';
+import crypto from 'node:crypto';
+import 'dotenv/config';
 
-dotenv.config();
+const keyHex = process.env.ENCRYPTION_KEY || '';
+if (!/^[0-9a-f]{64}$/i.test(keyHex)) throw new Error('Invalid encryption key');
+const key = Buffer.from(keyHex, 'hex');
 
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || ''; 
-const IV_LENGTH = 16; // AES block size
-
-// 解析 Key
-let keyBuffer: Buffer;
-try {
-  keyBuffer = Buffer.from(ENCRYPTION_KEY, 'hex');
-  if (keyBuffer.length !== 32) {
-      throw new Error('Key length is not 32 bytes');
-  }
-} catch (e: any) {
-  console.error('CRITICAL ERROR: Invalid ENCRYPTION_KEY. The application cannot start safely.');
-  console.error('Please set a valid 32-byte hex string for ENCRYPTION_KEY in .env');
-  console.error('Error details:', e.message);
-  process.exit(1); 
+export function seal(text: string, uid: string, purpose: string) {
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from(JSON.stringify([purpose, uid])));
+  const bytes = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  return ['v1', nonce.toString('hex'), cipher.getAuthTag().toString('hex'), bytes.toString('hex')].join('.');
 }
 
-export function encrypt(text: string): { encryptedData: string; iv: string } {
-  const iv = crypto.randomBytes(IV_LENGTH);
-  const cipher = crypto.createCipheriv('aes-256-cbc', keyBuffer, iv);
-  let encrypted = cipher.update(text);
-  encrypted = Buffer.concat([encrypted, cipher.final()]);
-  return {
-    iv: iv.toString('hex'),
-    encryptedData: encrypted.toString('hex'),
-  };
-}
-
-export function decrypt(text: string, ivHex: string): string {
-  const iv = Buffer.from(ivHex, 'hex');
-  const encryptedText = Buffer.from(text, 'hex');
-  const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuffer, iv);
-  let decrypted = decipher.update(encryptedText);
-  decrypted = Buffer.concat([decrypted, decipher.final()]);
-  return decrypted.toString();
+export function open(value: string, uid: string, purpose: string) {
+  if (!/^v1.[a-f0-9]{24}.[a-f0-9]{32}.(?:[a-f0-9]{2})+$/.test(value)) throw new Error('Invalid ciphertext');
+  const [, nonce, tag, bytes] = value.split('.');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(nonce, 'hex'), { authTagLength: 16 });
+  decipher.setAAD(Buffer.from(JSON.stringify([purpose, uid])));
+  decipher.setAuthTag(Buffer.from(tag, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(bytes, 'hex')), decipher.final()]).toString('utf8');
 }
