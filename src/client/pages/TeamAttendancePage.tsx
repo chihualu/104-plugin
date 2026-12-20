@@ -32,6 +32,8 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
   ]);
   
   const [data, setData] = useState<TeamData>({ leaves: [], punches: [] });
+  const [person,setPerson] = useState('');
+  const people = [...new Set(data.punches.map(p => p.empName))];
   const [loading, setLoading] = useState(false);
 
   const pickerColumns = useMemo(() => {
@@ -53,6 +55,7 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
       const res = await axios.get(`/api/team/attendance?lineUserId=${lineUserId}&year=${year}&month=${month}`);
       
       if (res.data.success) {
+        setPerson('');
         setData(res.data.data);
         if (res.data.data.leaves.length === 0 && res.data.data.punches.length === 0) {
             Toast.show('該月無資料');
@@ -213,7 +216,13 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
           visible={pickerVisible}
           onClose={() => setPickerVisible(false)}
           value={selectedValue}
-          onConfirm={v => setSelectedValue(v as (string | null)[])}
+          onConfirm={v => {
+            if (v.join('-') !== selectedValue.join('-')) {
+              setData({leaves:[],punches:[]});
+              setPerson('');
+            }
+            setSelectedValue(v as (string | null)[]);
+          }}
         />
       </div>
 
@@ -224,11 +233,11 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
               <Card style={{ borderRadius: 12, background: 'rgba(111, 78, 55, 0.05)', border: '1px dashed #8D6E63' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <div>
-                          <div style={{ fontSize: 14, fontWeight: 'bold', color: '#6F4E37' }}>本月異常統計</div>
-                          <div style={{ fontSize: 12, color: '#8D6E63' }}>共 {data.punches.length} 筆待補打卡</div>
+                          <div style={{ fontSize: 14, fontWeight: 'bold', color: '#6F4E37' }}>待補打卡 · {people.length} 人</div>
+                          <div style={{ fontSize: 12, color: '#8D6E63' }}>異常 {data.punches.length} 筆 · 請假 {data.leaves.length} 筆</div>
                       </div>
                       <Button color='primary' size='small' shape='rounded' onClick={() => { onShare(); }} style={{ fontSize: 13 }}>
-                          <SendOutline /> 分享給團隊
+                          <SendOutline /> 分享全部異常
                       </Button>
                   </div>
               </Card>
@@ -241,8 +250,12 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
             <Tabs.Tab title={`請假狀況 (${data.leaves.length})`} key='leaves'>
               {renderList(data.leaves, '本月無請假紀錄', false)}
             </Tabs.Tab>
-            <Tabs.Tab title={`打卡紀錄 (${data.punches.length})`} key='punches'>
-              {renderList(data.punches, '本月無打卡紀錄', true)}
+            <Tabs.Tab title={`打卡異常 (${data.punches.length})`} key='punches'>
+              {people.length > 0 && <select className="people" aria-label="篩選異常人員" value={person} onChange={e => setPerson(e.target.value)}>
+                <option value="">全部人員</option>
+                {people.map(name => <option key={name} value={name}>{name} · {data.punches.filter(p => p.empName === name).length} 筆</option>)}
+              </select>}
+              {renderList(data.punches.filter(p => !person || p.empName === person), '本月無打卡異常', true)}
             </Tabs.Tab>
           </Tabs>
         </div>

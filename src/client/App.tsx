@@ -1,3 +1,4 @@
+import InboxPage from './pages/InboxPage';
 import { bindingNavigation, type BindingMode, type AppState } from './bindingNavigation';
 import { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import liff from '@line/liff';
@@ -229,7 +230,7 @@ export const App = () => {
         onClick={() => location.reload()}>新版已就緒，點此重新載入</button>}
       {actingAs && (
         <div style={{ position: 'sticky', top: 0, zIndex: 1000, background: '#E67E22', color: '#fff', padding: '6px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, fontWeight: 'bold' }}>
-          <span>⚠️ 代理中：{actingAs.empId}（薪資/設定仍為本人）</span>
+          <span>⚠️ 代理中：{actingAs.empId}（薪資/設定/通知仍為本人）</span>
           <button type="button" onClick={() => setActingAs(null)} style={{ color: '#fff', textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', padding: 0 }}>退出</button>
         </div>
       )}
@@ -275,6 +276,7 @@ export const App = () => {
         <SchedulePage lineUserId={effectiveLineUserId} onBack={back} />
       )}
 
+      {state === 'INBOX' && <InboxPage onBack={back} />}
       {state === 'SETTINGS' && (
         <SettingsPage 
           lineUserId={lineUserId}

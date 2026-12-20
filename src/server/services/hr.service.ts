@@ -413,7 +413,7 @@ export class HRService {
             if (headerText.includes('假勤名稱')) {
                 if (currentLeave) data.push(currentLeave);
                 currentLeave = {
-                    name: headerText.replace('假勤名稱', '').trim(),
+                    name: headerText.replace(/^假勤名稱\s*[:：]?/, '').trim(),
                     total: '',
                     used: '',
                     balance: '',
@@ -427,11 +427,9 @@ export class HRService {
             const value = $(tds[1]).text().trim();
             
             if (label.includes('可休')) {
-                currentLeave.total = value;
-                // Sometimes validity is in the same string, e.g. "112 小時 / 2026/12/31"
-                if (value.includes('/')) {
-                    currentLeave.expiry = value.split('/').pop()?.trim() || '';
-                }
+                const parts = value.match(/^(.*?)\s*\/\s*(\d{3,4}\/\d{1,2}\/\d{1,2})$/);
+                currentLeave.total = parts ? parts[1].trim() : value;
+                currentLeave.expiry = parts?.[2] || '';
             }
             else if (label.includes('已休')) currentLeave.used = value;
             else if (label.includes('剩餘')) currentLeave.balance = value;

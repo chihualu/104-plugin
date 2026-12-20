@@ -9,7 +9,7 @@ self.addEventListener('push', event => {
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   const data = event.notification.data || {};
-  const page = ['settings','schedule','audit'].includes(data.page) ? data.page : 'dashboard';
+  const page = ['settings','schedule','audit','inbox'].includes(data.page) ? data.page : 'dashboard';
   const query = page === 'schedule' && Number.isInteger(data.taskId) ? '?task=' + data.taskId : '';
   event.waitUntil(self.clients.openWindow('/' + query + '#' + page));
 });

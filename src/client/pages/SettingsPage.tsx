@@ -1,3 +1,4 @@
+import { Skeleton } from 'antd-mobile';
 import MobileSettings from '../components/MobileSettings';
 import LoginDevices from '../components/LoginDevices';
 import { useEffect, useState } from 'react';
@@ -86,9 +87,21 @@ export default function SettingsPage({ empId, lineUserId, onBack, onLogout, onLo
         </section>
         <h2>假勤餘額</h2>
         <section className="paper balances">
-          {loading ? <p>讀取中…</p> : leaveFailed ? <p>暫時無法取得假勤資料</p> :
+          {loading ? <Skeleton.Paragraph animated lineCount={3}/> : leaveFailed ? <p>暫時無法取得假勤資料</p> :
             !leaveData.length ? <p>目前沒有假勤餘額資料</p> :
-            leaveData.map((item,i) => <div key={i}><span>{item.name}</span><span>剩餘 <b>{item.balance}</b> ／ 共 {item.total}</span></div>)}
+            [true, false].map(hasBalance => {
+              const group = leaveData.filter(item => Boolean(item.balance?.trim()) === hasBalance);
+              if (!group.length) return null;
+              return <section key={String(hasBalance)} className="leave-group">
+                <h3>{hasBalance ? '剩餘時數' : '未提供餘額'} · {group.length} 項</h3>
+                {group.map((item,i) => <article key={i}>
+                  <strong>{item.name}</strong>
+                  <b>{hasBalance ? item.balance : item.used ? '已休 ' + item.used : '—'}</b>
+                  <small>{[item.total && '可休 ' + item.total, hasBalance && item.used && '已休 ' + item.used,
+                    item.expiry && '有效至 ' + item.expiry].filter(Boolean).join('　')}</small>
+                </article>)}
+              </section>;
+            })}
         </section>
         <h2>通知</h2>
         <section className="paper folds">

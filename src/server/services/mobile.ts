@@ -88,8 +88,38 @@ mobileRoutes.put('/preferences', async (req, res) => {
   await db.noticePreference.upsert({ where: { owner }, create: { owner, channels }, update: { channels } });
   res.sendStatus(204);
 });
-mobileRoutes.post('/read', async (_req, res) => {
-  await db.notice.updateMany({ where: { owner: res.locals.owner, readAt: null }, data: { readAt: new Date() } });
+const inboxScope = (owner: number) => ({
+  owner, createdAt: { gte: new Date(Date.now() - 30 * 86400000) }
+});
+const punchEvents = ['created','cancelled','success','failure','missed','tomorrow','monthly'];
+mobileRoutes.get('/unread', async (_req, res) => {
+  const unread = await db.notice.count({ where: { ...inboxScope(res.locals.owner), readAt: null } });
+  res.json({ unread });
+});
+mobileRoutes.get('/inbox', async (req, res) => {
+  const query = z.object({
+    filter: z.enum(['all','unread','punch','system']).default('all'),
+    before: z.coerce.number().int().positive().max(2147483647).optional()
+  }).safeParse(req.query);
+  if (!query.success) return res.sendStatus(400);
+  const { filter, before } = query.data;
+  const scope = inboxScope(res.locals.owner);
+  const [items, unread] = await Promise.all([
+    db.notice.findMany({
+      where: { ...scope, id: before ? { lt: before } : undefined,
+        readAt: filter === 'unread' ? null : undefined,
+        event: filter === 'punch' ? { in: punchEvents } : filter === 'system' ? { notIn: punchEvents } : undefined },
+      select: { id:true, event:true, body:true, createdAt:true, readAt:true, taskId:true, channel:true, outcome:true, attempts:true },
+      orderBy: { id: 'desc' }, take: 31
+    }),
+    db.notice.count({ where: { ...scope, readAt: null } })
+  ]);
+  res.json({ items: items.slice(0,30), more: items.length > 30, unread });
+});
+mobileRoutes.post('/read', async (req, res) => {
+  const body = z.object({ id: z.number().int().positive().max(2147483647).optional() }).strict().safeParse(req.body ?? {});
+  if (!body.success) return res.sendStatus(400);
+  await db.notice.updateMany({ where: { ...inboxScope(res.locals.owner), id: body.data.id, readAt: null }, data: { readAt: new Date() } });
   res.sendStatus(204);
 });
 mobileRoutes.post('/test', async (req, res) => {
@@ -147,7 +177,8 @@ async function send(job: Notice) {
       const device = await db.pushDevice.findFirst({ where: { owner: job.owner, id: job.deviceId! } });
       if (!device || !enabled) outcome = '裝置已停用';
       else {
-        const page = job.event === 'audit' ? 'audit' : ['expired','test'].includes(job.event) ? 'settings' : 'schedule';
+        const page = job.event === 'audit' ? 'audit' : ['expired','newDevice'].includes(job.event)
+          ? 'settings' : job.taskId || job.event === 'tomorrow' ? 'schedule' : 'inbox';
         await webpush.sendNotification(readDevice(device), JSON.stringify({ body: job.body, page, taskId: job.taskId, tag: job.deliveryKey }),
         { TTL: 3600, timeout: 10000 });
       }

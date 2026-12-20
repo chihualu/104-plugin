@@ -1,3 +1,4 @@
+import { InboxBell } from './InboxPage';
 import { version as appVersion } from '../../../package.json';
 import { useEffect, useState } from 'react';
 import { CalendarDays, CalendarClock, MapPin, FilePenLine, ClipboardCheck, Wallet, Users, ChartColumn, UserRoundCog, UserRound, ChevronRight } from 'lucide-react';
@@ -10,7 +11,7 @@ interface Props {
   admin: boolean;
   empId: string;
   lineUserId: string;
-  onNavigate: (page: 'CHECK_IN' | 'AUDIT' | 'SETTINGS' | 'BINDING' | 'USAGES' | 'SALARY' | 'CHECK_IN_NOW' | 'TEAM_ATTENDANCE' | 'SCHEDULE' | 'DELEGATE') => void;
+  onNavigate: (page: 'CHECK_IN' | 'INBOX' | 'AUDIT' | 'SETTINGS' | 'BINDING' | 'USAGES' | 'SALARY' | 'CHECK_IN_NOW' | 'TEAM_ATTENDANCE' | 'SCHEDULE' | 'DELEGATE') => void;
 }
 
 function TodayCounts() {
@@ -76,6 +77,7 @@ export default function DashboardPage({ admin, empId, lineUserId, onNavigate }: 
     <main className="desk home">
       <header className="home-bar">
         <img src={logo} alt="104 eHR 助手" />
+        <InboxBell open={() => onNavigate('INBOX')} />
         <button className="identity" onClick={() => onNavigate('SETTINGS')} aria-label={'個人資訊 ' + empId}><UserRound size={16}/>{empId}</button>
       </header>
       <section className="day-card" aria-label="全體今日打卡">

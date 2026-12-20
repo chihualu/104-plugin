@@ -1,3 +1,4 @@
+import BatchLog from '../components/BatchLog';
 import { useEffect, useState } from 'react';
 import { Button, Toast, AutoCenter, CheckList, Modal, ProgressBar, NavBar } from 'antd-mobile';
 import axios from 'axios';
@@ -63,11 +64,7 @@ export default function AuditPage({ lineUserId, onBack }: Props) {
                ],
              }));
            }
-           Toast.show({ icon: 'success', content: `完成！成功 ${data.successCount} 筆` });
-           setTimeout(() => {
-             setProgress(prev => ({ ...prev, visible: false }));
-             onBack();
-           }, 1500);
+           setProgress(prev => ({ ...prev, title: '處理完成 · 成功 ' + data.successCount + ' 筆' }));
         }
       });
     } catch (err: any) {
@@ -88,11 +85,7 @@ export default function AuditPage({ lineUserId, onBack }: Props) {
             percent={progress.total > 0 ? (progress.current / progress.total) * 100 : 0} 
             style={{ marginBottom: 15 }}
           />
-          <div style={{ height: 100, overflowY: 'auto', background: 'rgba(0,0,0,0.04)', padding: 8, borderRadius: 4, fontSize: 12 }}>
-            {progress.logs.map((log, idx) => (
-              <div key={idx}>{log}</div>
-            ))}
-          </div>
+          <BatchLog logs={progress.logs} done={progress.title.startsWith('處理完成')} close={onBack}/>
         </div>
       }
       closeOnMaskClick={false}
@@ -101,7 +94,7 @@ export default function AuditPage({ lineUserId, onBack }: Props) {
   );
 
   return (
-    <div style={{ background: 'var(--color-background)', minHeight: '100vh', paddingBottom: 80 }}>
+    <div style={{ background: 'var(--color-background)', minHeight: '100vh', paddingBottom: 'calc(96px + env(safe-area-inset-bottom))' }}>
       <NavBar onBack={onBack}>表單簽核</NavBar>
       
       <FullScreenLoading visible={loadingAudit} text='讀取中...' />
@@ -109,12 +102,12 @@ export default function AuditPage({ lineUserId, onBack }: Props) {
       {!loadingAudit && (
         <div style={{ padding: 12 }}>
           {auditList.length === 0 ? (
-            <AutoCenter style={{ marginTop: 50 }}>目前沒有待簽核文件</AutoCenter>
+            <AutoCenter className="empty">目前沒有待簽核文件</AutoCenter>
           ) : (
             <>
               <div style={{ marginBottom: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>共 {auditList.length} 筆</span>
-                  <Button size='mini' onClick={() => {
+                  <strong>已選 {selectedKeys.length} ／ 共 {auditList.length} 筆</strong>
+                  <Button size='small' onClick={() => {
                     if (selectedKeys.length === auditList.length) setSelectedKeys([]);
                     else setSelectedKeys(auditList.map(i => i.EnWorksheetDataID));
                   }}>
@@ -122,7 +115,7 @@ export default function AuditPage({ lineUserId, onBack }: Props) {
                   </Button>
               </div>
 
-              <div style={{ maxHeight: 'calc(100vh - 180px)', overflowY: 'auto' }}>
+              <div className="paper audit-list">
                 <CheckList
                   multiple
                   value={selectedKeys}
@@ -147,7 +140,7 @@ export default function AuditPage({ lineUserId, onBack }: Props) {
       )}
 
       {auditList.length > 0 && (
-        <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, padding: 12, background: 'var(--color-background)', borderTop: '1px solid #eee' }}>
+        <div className="submit-bar pinned">
           <Button 
             block 
             color='primary' 

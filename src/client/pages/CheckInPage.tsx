@@ -1,3 +1,4 @@
+import BatchLog from '../components/BatchLog';
 import { useState, useEffect } from 'react';
 import { Button, Form, Input, Toast, Calendar, Card, NavBar, Modal, ProgressBar } from 'antd-mobile';
 import { CheckInPayload } from '../../shared/types';
@@ -88,12 +89,7 @@ export default function CheckInPage({ lineUserId, onBack }: Props) {
              ]
            }));
         } else if (data.type === 'done') {
-           Toast.show({ icon: 'success', content: `完成！成功 ${data.successCount} 筆` });
-           setTimeout(() => {
-             setProgress(prev => ({ ...prev, visible: false }));
-             setDates([]);
-             onBack();
-           }, 1500);
+           setProgress(prev => ({ ...prev, title: '處理完成 · 成功 ' + data.successCount + ' 筆' }));
         }
       });
     } catch (err: any) {
@@ -114,11 +110,7 @@ export default function CheckInPage({ lineUserId, onBack }: Props) {
             percent={progress.total > 0 ? (progress.current / progress.total) * 100 : 0} 
             style={{ marginBottom: 15 }}
           />
-          <div style={{ height: 100, overflowY: 'auto', background: 'rgba(0,0,0,0.04)', padding: 8, borderRadius: 4, fontSize: 12 }}>
-            {progress.logs.map((log, idx) => (
-              <div key={idx}>{log}</div>
-            ))}
-          </div>
+          <BatchLog logs={progress.logs} done={progress.title.startsWith('處理完成')} close={onBack}/>
         </div>
       }
       closeOnMaskClick={false}
@@ -184,13 +176,13 @@ export default function CheckInPage({ lineUserId, onBack }: Props) {
             <Form layout='horizontal'>
               <Form.Item 
                 label='上班時間'
-                extra={<Button size='mini' onClick={() => setStartTime('')}>清除</Button>}
+                extra={<Button size='small' onClick={() => setStartTime('')}>清除</Button>}
               >
                 <Input type='time' value={startTime} onChange={setStartTime} />
               </Form.Item>
               <Form.Item 
                 label='下班時間'
-                extra={<Button size='mini' onClick={() => setEndTime('')}>清除</Button>}
+                extra={<Button size='small' onClick={() => setEndTime('')}>清除</Button>}
               >
                 <Input type='time' value={endTime} onChange={setEndTime} />
               </Form.Item>
@@ -200,15 +192,20 @@ export default function CheckInPage({ lineUserId, onBack }: Props) {
             </Form>
         </Card>
 
-        <Button 
+        <section className="preview">
+          <strong>補卡摘要 · {dates.length} 天</strong>
+          <span>{[startTime && '上班 ' + startTime, endTime && '下班 ' + endTime].filter(Boolean).join('　') || '請填寫時間'}</span>
+          <details><summary>查看日期</summary>{[...dates].sort().join('、') || '請先選日期'}</details>
+        </section>
+        <div className="submit-bar"><Button
           block 
           color='primary' 
           size='large' 
           onClick={onCheckIn} 
           disabled={dates.length === 0}
         >
-          送出申請 ({dates.length}筆) - {startTime}至{endTime}
-        </Button>
+          送出補卡申請（{dates.length} 天）
+        </Button></div>
       </div>
       {progressModal}
     </div>

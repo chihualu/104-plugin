@@ -414,11 +414,17 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
                                 onUserPick={() => setIsUnconfiguredFallback(false)}
                             />
                         )}
-                        {!location && <AutoCenter>Loading Map...</AutoCenter>}
+                        {!location && <AutoCenter>載入地圖中…</AutoCenter>}
                     </div>
                 </List>
 
-                <div style={{ marginTop: 20 }}>
+                <section className="preview">
+                    <strong>預約摘要 · {selectedDates.length} 天</strong>
+                    {checkInEnabled && <span>上班　{checkInStart} – {checkInEnd}</span>}
+                    {checkOutEnabled && <span>下班　{checkOutStart} – {checkOutEnd}</span>}
+                    <details><summary>查看日期（台北時間）</summary>{[...selectedDates].sort().join('、') || '請先選日期'}</details>
+                </section>
+                <div className="submit-bar">
                     <Button block color='primary' size='large' onClick={() => { handleSubmit(); }} loading={loading}>
                         送出預約 ({selectedDates.length * ((checkInEnabled?1:0) + (checkOutEnabled?1:0))} 筆)
                     </Button>

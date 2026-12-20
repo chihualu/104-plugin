@@ -13,6 +13,8 @@ export default function CheckInNowPage({ lineUserId, onBack }: Props) {
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [defaultLoc, setDefaultLoc] = useState<{ lat: number; lng: number } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [accuracy,setAccuracy] = useState<number>();
+  const [picked,setPicked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -41,6 +43,7 @@ export default function CheckInNowPage({ lineUserId, onBack }: Props) {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const { latitude, longitude } = pos.coords;
+        setAccuracy(pos.coords.accuracy);
         setLocation({ lat: latitude, lng: longitude });
         setLoading(false);
       },
@@ -87,8 +90,8 @@ export default function CheckInNowPage({ lineUserId, onBack }: Props) {
                     <div style={{ marginTop: 12 }}>正在獲取位置...</div>
                 </AutoCenter>
             ) : (
-                <div style={{ padding: 12 }}>
-                    <LocationPicker 
+                <div>
+                    <LocationPicker initialAccuracy={accuracy} onUserPick={() => setPicked(true)}
                         value={location!}
                         defaultValue={defaultLoc || undefined}
                         onChange={setLocation}
@@ -98,12 +101,12 @@ export default function CheckInNowPage({ lineUserId, onBack }: Props) {
         </Card>
 
         {!loading && (
-            <div style={{ marginTop: 30 }}>
+            <div className="submit-bar">
               <Button 
                 block 
                 color='primary' 
                 size='large' 
-                loading={submitting}
+                disabled={!location || (!picked && accuracy == null && !defaultLoc)} loading={submitting}
                 onClick={onCheckIn}
                 {...({ prefix: <CheckShieldOutline /> } as any)}
               >

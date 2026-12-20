@@ -1,12 +1,12 @@
+import dayjs from 'dayjs';
 import { useEffect, useState } from 'react';
 import { Button, List, Toast } from 'antd-mobile';
 import axios from 'axios';
-import dayjs from 'dayjs';
 import liff from '@line/liff';
-import { BellRing, SlidersHorizontal, Smartphone } from 'lucide-react';
+import { SlidersHorizontal, Smartphone } from 'lucide-react';
 import PushGuide from './PushGuide';
 
-const labels: Record<string, string> = {
+export const labels: Record<string, string> = {
   newDevice: '新裝置登入警告',
   created: '建立預約', cancelled: '取消預約', success: '打卡成功', failure: '打卡失敗', missed: '逾時或結果不明', expired: '綁定失效',
   monthly: '每月出勤異常', tomorrow: '明日未預約 · 21:00', audit: '平日待簽核 · 09:00', test: '測試通知'
@@ -53,19 +53,6 @@ export default function MobileSettings() {
   };
   const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   return <>
-    <details>
-      <summary><BellRing/>通知中心<small>{data.unread ? data.unread + ' 筆未讀' : '全部已讀'}</small></summary>
-      <div className="fold-body">
-      {!!data.unread && <Button size="small" disabled={busy} onClick={() => run(() => axios.post('/api/mobile/read'))}>全部標為已讀</Button>}
-      <p>最近 20 筆通知</p>
-      {data.history.map(item => <div key={item.id} style={{ padding: '10px 0', borderTop: '1px solid #ddd' }}>
-        <strong>{!item.readAt && '● '}{labels[item.event] || item.event}</strong>
-        <div>{item.body}</div>
-        {item.taskId && <a href={'/?task=' + item.taskId + '#schedule'}>查看任務 #{item.taskId}</a>}
-        <div style={{ fontSize: 13 }}>{dayjs(item.createdAt).format('MM/DD HH:mm')} · {item.channel} · {item.outcome} · {item.attempts} 次</div>
-      </div>)}
-      </div>
-    </details>
     <details open={showPush}>
       <summary><Smartphone/>手機推播<small>{data.devices.length} 台裝置</small></summary>
       <div className="fold-body">
