@@ -1,4 +1,5 @@
 import { drain } from './services/mobile';
+import { AuthService } from './services/auth.service';
 import express from 'express';
 import helmet from 'helmet';
 import bodyParser from 'body-parser';
@@ -76,6 +77,9 @@ SchedulerService.init();
 LineBotService.setToken(process.env.LINE_CHANNEL_ACCESS_TOKEN);
 void drain();
 setInterval(() => void drain(), 5000).unref();
+const cleanupSessions = () => AuthService.cleanupSessions().catch(() => logger.warn('登入工作階段清理失敗'));
+void cleanupSessions();
+setInterval(cleanupSessions, 5 * 60_000).unref();
 
 app.listen(PORT, '0.0.0.0', () => {
   logger.info(`Server running on http://0.0.0.0:${PORT}`);

@@ -7,9 +7,24 @@ export function hasSession() {
 }
 export function markSession() {
   try { localStorage.setItem('ehr_session', '1'); } catch {}
+  try { localStorage.setItem('ehr_session_v2_notice', 'done'); } catch {}
+}
+export function showUpgradeNotice() {
+  try { return localStorage.getItem('ehr_session_v2_notice') === 'pending'; } catch { return false; }
 }
 export function clearSession() {
   try { localStorage.removeItem('ehr_session'); } catch {}
+}
+export function pauseLogin(cachedRejected = false) {
+  try {
+    if (cachedRejected && hasSession() && !localStorage.getItem('ehr_session_v2_notice')) {
+      localStorage.setItem('ehr_session_v2_notice', 'pending');
+    }
+  } catch {}
+  try { localStorage.setItem('ehr_session', 'signed_out'); } catch {}
+}
+export function loginPaused() {
+  try { return localStorage.getItem('ehr_session') === 'signed_out'; } catch { return false; }
 }
 
 const LINE_UID_KEY = 'ehr_line_uid';

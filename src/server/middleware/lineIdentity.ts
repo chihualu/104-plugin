@@ -1,4 +1,4 @@
-import { session as readSession } from './session';
+import { session as readSession, setSession } from './session';
 import { RequestHandler } from 'express';
 import { AuthService } from '../services/auth.service';
 
@@ -9,11 +9,9 @@ export const lineIdentity: RequestHandler = async (req, res, next) => {
   const access = req.get('X-Line-Access');
   if (!access) {
     try {
-      const session = await AuthService.verifyToken(readSession(req));
-      if (typeof session !== 'string' && session.lineUserId === uid) {
-        res.locals.sessionToken = readSession(req);
-        return next();
-      }
+      await AuthService.verifyToken(readSession(req),
+        req.method === 'GET' ? (value, ttl) => setSession(res, value, ttl) : undefined, uid);
+      return next();
     } catch {}
     return reject();
   }
@@ -27,6 +25,7 @@ export const lineIdentity: RequestHandler = async (req, res, next) => {
       headers: { Authorization: 'Bearer ' + access }, signal: AbortSignal.timeout(8000)
     });
     if (!profile.ok || (await profile.json()).userId !== uid) return reject();
+    res.locals.lineVerified = true;
     next();
   } catch {
     res.status(503).json({ success: false, message: 'LINE 驗證暫時無法使用' });

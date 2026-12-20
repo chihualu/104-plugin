@@ -1,5 +1,5 @@
 import { SalarySlip, type SalaryDetail } from './SalarySlip';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavBar, Form, Input, Button, Toast, Tabs, AutoCenter, Card, Grid } from 'antd-mobile';
 import { LoopOutline, CheckShieldOutline, PayCircleOutline, BillOutline } from 'antd-mobile-icons';
 import axios from 'axios';
@@ -19,6 +19,26 @@ interface Props {
 }
 
 export default function SalaryPage({ lineUserId, onBack }: Props) {
+  // Remount to discard the slip, list, summary and late responses together.
+  const [revision, setRevision] = useState(0);
+  return <SalaryView key={lineUserId + ':' + revision} lineUserId={lineUserId} onBack={onBack}
+    lock={() => setRevision(current => current === revision ? current + 1 : current)} />;
+}
+
+function SalaryView({ lineUserId, onBack, lock }: Props & { lock: () => void }) {
+  const [deadline, setDeadline] = useState(0);
+  useEffect(() => {
+    if (!deadline) return;
+    const check = () => { if (Date.now() >= deadline) lock(); };
+    const timer = window.setTimeout(lock, Math.max(0, deadline - Date.now()));
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pageshow', check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('pageshow', check);
+    };
+  }, [deadline, lock]);
   const [step, setStep] = useState<'VERIFY' | 'LIST'>('VERIFY');
   const [years, setYears] = useState<string[]>([]);
   const [currentYear, setCurrentYear] = useState<string>('');
@@ -32,10 +52,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
   const reportFailure = (err: unknown, fallback: string) => {
     const response = axios.isAxiosError(err) ? err.response : undefined;
     const reason = response?.data?.code;
-    if (reason === 'SALARY_SESSION') {
-      setSelectedDetail(null);
-      setStep('VERIFY');
-    }
+    if (reason === 'SALARY_SESSION') lock();
     Toast.show({ icon: 'fail', content: response?.status === 429
       ? '操作太頻繁，請稍後再試' : messages[reason] || fallback });
   };
@@ -46,6 +63,9 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
     try {
       const res = await axios.post('/api/salary/verify', { lineUserId, code: values.code });
       if (res.data.success) {
+        const remaining = Date.parse(res.data.expiresAt) - (Date.parse(res.headers.date) || Date.now());
+        if (!(remaining > 0)) { lock(); return; }
+        setDeadline(Date.now() + Math.min(remaining, 300000));
         Toast.show({ icon: 'success', content: '驗證成功' });
         // 驗證成功後，抓取年份
         fetchYears();
@@ -102,7 +122,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
       .then(res => {
         if (res.data.success) setSummary(res.data.data);
       })
-      .catch(() => console.error('Summary failed'))
+      .catch(err => reportFailure(err, '取得年度總覽失敗'))
       .finally(() => setLoadingSummary(false));
   };
 
@@ -136,7 +156,7 @@ export default function SalaryPage({ lineUserId, onBack }: Props) {
           <div style={{ textAlign: 'center', marginTop: 24, marginBottom: 40 }}>
             <h2 style={{ marginBottom: 8 }}>身份驗證</h2>
             <div style={{ color: 'var(--color-text-secondary)' }}>
-                為了保護您的薪資隱私<br/>請輸入驗證碼進行身份確認
+                請輸入薪資驗證碼<br/>僅限本次登入使用，最長 5 分鐘
             </div>
           </div>
           

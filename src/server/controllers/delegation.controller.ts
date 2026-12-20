@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { Request, Response, NextFunction } from 'express';
 import { DelegationService } from '../services/delegation.service';
 
@@ -27,23 +26,12 @@ export class DelegationController {
   }
 
   // 本人(granter)授權同公司某員編的同事代理
-  static async grant(req: Request, res: Response) {
+  static async grant(req: Request, res: Response, next: NextFunction) {
     try {
       if (!req.user) return res.status(401).json({ success: false, message: 'Unauthorized' });
-      const { granteeEmpId, expiresAt } = req.body;
-      if (!granteeEmpId) return res.status(400).json({ success: false, message: '請提供被授權人員編' });
-      const parsed = z.array(z.enum(['checkin','attendance','audit','schedule'])).min(1).max(4).safeParse(req.body.scopes);
-      if (!parsed.success) return res.status(400).json({ message: '請選擇代理權限' });
-      let exp: Date | null = new Date(Date.now() + 30 * 86400000);
-      if (expiresAt) {
-        exp = new Date(expiresAt);
-        if (!Number.isFinite(+exp) || +exp <= Date.now() || +exp > Date.now() + 366 * 86400000) return res.status(400).json({ success: false, message: 'expiresAt 日期格式無效' });
-      }
-      await DelegationService.grantByEmpId(req.user.lineUserId, String(granteeEmpId), exp, parsed.data);
+      await DelegationService.grantByEmpId(req.user.lineUserId, req.body);
       res.json({ success: true });
-    } catch (e: any) {
-      res.status(400).json({ success: false, message: e.message });
-    }
+    } catch (e) { next(e); }
   }
 
   // 本人(granter)撤銷對某操作者的授權（granteeLineUserId 由 granted 清單取得）

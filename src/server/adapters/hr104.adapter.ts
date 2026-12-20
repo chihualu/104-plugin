@@ -154,7 +154,7 @@ client104.interceptors.response.use(
 
 client104.interceptors.response.use(undefined, async (error: any) => {
   const cfg = error?.config;
-  if (!cfg) throw error;
+  if (!cfg || cfg.scheduledPunch) throw error;
 
   const attempt = (cfg.__retryCount ?? 0) + 1;
   if (attempt >= MAX_ATTEMPTS) throw error;
@@ -377,7 +377,7 @@ export class HR104Adapter {
     else throw new Error(jsonObj.FunctionExecResult?.ReturnMessage || 'Apply failed');
   }
 
-  static async insertCard(auth: AuthParams, payload: { lat: number, lng: number, address?: string, memo?: string }) {
+  static async insertCard(auth: AuthParams, payload: { lat: number, lng: number, address?: string, memo?: string }, scheduledPunch = false) {
 
     const params = new URLSearchParams();
     params.append('key', auth.token);
@@ -394,7 +394,9 @@ export class HR104Adapter {
     params.append('Offset', '0');
     params.append('temperature', '');
 
-    const response = await client104.post(`${BASE_URL}/InsertCardData`, params.toString(), this.getAxiosConfig(auth.cookies));
+    // Scheduled punches use the durable task retry budget only.
+    const config = { ...this.getAxiosConfig(auth.cookies), scheduledPunch };
+    const response = await client104.post(`${BASE_URL}/InsertCardData`, params.toString(), config);
     const jsonObj = parser.parse(response.data);
     if (jsonObj.FunctionExecResult?.IsSuccess === true) return true;
     else throw new Error(jsonObj.FunctionExecResult?.ReturnMessage || 'Check-in failed');

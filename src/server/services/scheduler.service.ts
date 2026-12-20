@@ -2,7 +2,7 @@ import cron from 'node-cron';
 import { PrismaClient } from '@prisma/client';
 import { logger } from '../utils/logger';
 import { enqueue, notify } from './mobile';
-import { HRService } from './hr.service';
+import { HRService, UNCERTAIN } from './hr.service';
 
 const prisma = new PrismaClient();
 
@@ -17,21 +17,6 @@ const LOOKAHEAD_MS = 5 * 60_000;
  * 這是為了容忍主機重啟／短暫停機——晚 10 分鐘打卡，仍遠勝於漏打要跑補卡流程。
  */
 const CATCHUP_GRACE_MS = 10 * 60_000;
-
-/** 連線失敗最多重排幾次。 */
-const MAX_RETRIES = 5;
-
-/**
- * 第 attempt 次重試（0 起算）要等多久；null 代表額度用盡。
- * 節奏：30s → 60s → 之後三次為「約 60 秒的隨機值」（30–90s），累計約 3.5–6 分鐘。
- * 後段用隨機而非固定間隔，是避免同一波一起失敗的任務永遠同步、每輪都在同一秒重打 104。
- */
-function retryDelayMs(attempt: number): number | null {
-  if (attempt >= MAX_RETRIES) return null;
-  if (attempt === 0) return 30_000;
-  if (attempt === 1) return 60_000;
-  return 30_000 + Math.floor(Math.random() * 60_000);
-}
 
 /** 台北時區的年 / 月（不依賴主機 TZ 設定）。 */
 function taipeiYearMonth(): { year: string; month: string } {
@@ -120,10 +105,7 @@ export class SchedulerService {
 
   private static async fire(taskId: number) {
     try {
-      const task = await prisma.scheduledTask.findUnique({ where: { id: taskId }, select: { retryCount: true } });
-      if (!task) return;
-      const retryDelay = retryDelayMs(task.retryCount);
-      await HRService.executeScheduledTask(taskId, { retryDelay });
+      await HRService.executeScheduledTask(taskId);
     } catch (error: any) {
       logger.warn({ msg: '預約執行異常', taskId, error: error.message });
     } finally {
@@ -131,9 +113,13 @@ export class SchedulerService {
       // Restore the durable retry deadline without waiting for the next scan.
       try {
         const next = await prisma.scheduledTask.findFirst({
-          where: { id: taskId, status: 'PENDING', retryAt: { not: null } }, select: { retryAt: true }
+          where: {
+            id: taskId, status: 'PENDING', retryAt: { not: null },
+            scheduledAt: { gte: new Date(Date.now() - CATCHUP_GRACE_MS) }
+          },
+          select: { retryAt: true }
         });
-        if (next?.retryAt && next.retryAt.getTime() > Date.now()) this.arm(taskId, Math.max(100, next.retryAt.getTime() - Date.now()));
+        if (next?.retryAt) this.arm(taskId, Math.max(100, next.retryAt.getTime() - Date.now()));
       } catch { logger.warn({ msg: '重試時間將由掃描器重新載入', taskId }); }
     }
   }
@@ -170,14 +156,15 @@ export class SchedulerService {
         { status: 'PENDING', scheduledAt: { lt: cutoff } },
         { status: 'RUNNING', updatedAt: { lt: cutoff } }
       ] },
-      select: { id: true, status: true, updatedAt: true, scheduledAt: true, user: { select: { lineUserId: true } } }
+      select: { id: true, status: true, result: true, updatedAt: true, scheduledAt: true, user: { select: { lineUserId: true } } }
     });
     for (const task of stale) {
-      const reason = task.status === 'RUNNING' ? '執行結果未確認，請先核對出勤' : '已超過補執行時限';
+      const uncertain = task.status === 'RUNNING' || task.result === UNCERTAIN;
+      const reason = uncertain ? '執行結果未確認，請先核對出勤' : '已超過補執行時限';
       const changed = await prisma.$transaction(async tx => {
         const result = await tx.scheduledTask.updateMany({
           where: { id: task.id, status: task.status, updatedAt: task.updatedAt },
-          data: { status: task.status === 'RUNNING' ? 'UNKNOWN' : 'EXPIRED', result: reason, retryAt: null }
+          data: { status: uncertain ? 'UNKNOWN' : 'EXPIRED', result: reason, retryAt: null }
         });
         if (result.count) {
           await enqueue(task.user.lineUserId, 'missed', task.scheduledAt.toLocaleString('zh-TW', { timeZone: TZ }) + ' ' + reason, task.id, tx);

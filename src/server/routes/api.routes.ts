@@ -1,9 +1,10 @@
-import { setSession } from '../middleware/session';
+import { session, setSession } from '../middleware/session';
 import { AuthService } from '../services/auth.service';
 import { lineIdentity, isAdmin } from '../middleware/lineIdentity';
 import { mobileRoutes, monitor } from '../services/mobile';
 import { Router } from 'express';
 import { AuthController } from '../controllers/auth.controller';
+import { listMine, listForAdmin, revokeMine, revokeForAdmin, logoutAll } from '../controllers/session.controller';
 import { HRController } from '../controllers/hr.controller';
 import { DelegationController } from '../controllers/delegation.controller';
 import { authenticate, internalAuth } from '../middleware/auth.middleware';
@@ -43,9 +44,17 @@ router.get('/companies', publicLimiter, AuthController.getCompanies);
 router.post('/internal/monthly-check', publicLimiter, internalAuth, HRController.runMonthlyAttendanceCheck);
 
 // HR Routes
-router.post('/logout', (_req, res) => { setSession(res); res.sendStatus(204); });
+router.post('/logout', async (req, res) => {
+  await AuthService.logout(session(req));
+  setSession(res);
+  res.sendStatus(204);
+});
 router.use(authenticate); // Enforce JWT on every route below (401 if missing/invalid)
 router.use(userLimiter);
+router.get('/sessions', listMine);
+router.get('/sessions/status', (_req, res) => res.sendStatus(204));
+router.delete('/sessions/:id', revokeMine);
+router.post('/sessions/logout-all', logoutAll);
 router.post('/unbind', async (req, res) => {
   await AuthService.unbind(req.user.lineUserId, req.user.version);
   setSession(res);
@@ -69,6 +78,7 @@ router.get('/leave/status', HRController.getLeaveStatus);
 router.get('/audit/list', HRController.getAuditList);
 router.post('/audit/approve', HRController.approveWorkflows);
 
+router.get('/schedule/today-counts', HRController.getTodayCounts);
 router.get('/schedule/list', HRController.getScheduleList);
 router.post('/schedule/classify', HRController.classifySchedule);
 router.post('/schedule/create', HRController.createSchedules);
@@ -80,6 +90,8 @@ router.use('/usages', (req, res, next) => {
   if (!isAdmin(req.user.lineUserId)) return res.sendStatus(403);
   next();
 });
+router.get('/usages/sessions', listForAdmin);
+router.post('/usages/sessions/:id/revoke', revokeForAdmin);
 router.get('/usages/monitor', monitor);
 router.get('/usages/stats', HRController.getUsagesStats);
 

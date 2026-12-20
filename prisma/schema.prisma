@@ -20,6 +20,8 @@ model UserBinding {
   updatedAt         DateTime @updatedAt
   
   sessionVersion Int @default(0)
+  sessions LoginSession[]
+  loginDevices LoginDevice[]
   devices PushDevice[]
   notices Notice[]
   preference NoticePreference?
@@ -27,6 +29,39 @@ model UserBinding {
   scheduledTasks    ScheduledTask[]
   grantsGiven       Delegation[] @relation("Granter")
   grantsReceived    Delegation[] @relation("Grantee")
+}
+
+// Only the signed browser cookie carries the JWT. Each login owns its salary grant.
+model LoginSession {
+  id            String      @id @db.Uuid
+  publicId      String      @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deviceHash    String?     @unique
+  device        LoginDevice? @relation(fields: [deviceHash], references: [deviceHash], onDelete: SetNull)
+  deviceLabel   String      @default("舊版登入")
+  createdAt     DateTime    @default(now())
+  lastSeenAt    DateTime    @default(now())
+  newDevice     Boolean     @default(false)
+  bindingId     Int
+  binding       UserBinding @relation(fields: [bindingId], references: [id], onDelete: Cascade)
+  expiresAt     DateTime
+  salaryGrant   String?     @db.Uuid
+  salaryUntil   DateTime?
+  salaryCookies String?
+
+  @@index([bindingId])
+  @@index([expiresAt])
+}
+
+// Recognition only. Possession of a device cookie never grants access.
+model LoginDevice {
+  deviceHash  String       @id
+  bindingId   Int
+  binding     UserBinding  @relation(fields: [bindingId], references: [id], onDelete: Cascade)
+  lastLoginAt DateTime
+  session     LoginSession?
+
+  @@index([bindingId])
+  @@index([lastLoginAt])
 }
 
 model ScheduledTask {

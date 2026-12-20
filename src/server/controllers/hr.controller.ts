@@ -13,8 +13,8 @@ export class HRController {
 
   // 授權檢查：本人或已被授權者，可「以 lineUserId 身分」操作。
   // 注意：薪資相關端點不使用此檢查，維持「僅本人」。
-  private static async canAct(req: Request, lineUserId: string): Promise<boolean> {
-    return !!req.user && await DelegationService.canActAs(req.user.lineUserId, lineUserId, req.path.startsWith('/audit/') ? 'audit' : req.path.startsWith('/check-in') ? 'checkin' : 'attendance');
+  private static async canAct(req: Request, lineUserId: string, scope: 'checkin' | 'attendance' | 'audit'): Promise<boolean> {
+    return !!req.user && await DelegationService.canActAs(req.user.lineUserId, lineUserId, scope);
   }
   
   static async checkIn(req: Request, res: Response, _next: NextFunction) {
@@ -22,7 +22,7 @@ export class HRController {
         const payload = CheckInRequestSchema.parse(req.body);
         const lineUserId = LineUserIdSchema.parse(req.body.lineUserId);
         
-        if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
+        if (!(await HRController.canAct(req, lineUserId, 'checkin'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
 
         res.setHeader('Content-Type', 'application/x-ndjson');
         res.setHeader('Cache-Control', 'no-cache');
@@ -46,7 +46,7 @@ export class HRController {
     try {
         const payload = CheckInNowRequestSchema.parse(req.body);
         const lineUserId = LineUserIdSchema.parse(req.body.lineUserId);
-        if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
+        if (!(await HRController.canAct(req, lineUserId, 'checkin'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
         await HRService.checkInNow(lineUserId, payload, req.user?.lineUserId);
         res.json({ success: true });
     } catch (e) { next(e); }
@@ -64,17 +64,17 @@ export class HRController {
     try {
         const { code } = SalaryVerifySchema.parse(req.body);
         const lineUserId = LineUserIdSchema.parse(req.body.lineUserId);
-        if (req.user && req.user.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
-        await HRService.verifySalaryCode(lineUserId, code);
-        res.json({ success: true });
+        if (req.user?.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
+        const expiresAt = await HRService.verifySalaryCode(req.user, code);
+        res.json({ success: true, expiresAt });
     } catch (e) { next(e); }
   }
 
   static async getSalaryYears(req: Request, res: Response, next: NextFunction) {
     try {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
-        if (req.user && req.user.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
-        const data = await HRService.getSalaryYears(lineUserId);
+        if (req.user?.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
+        const data = await HRService.getSalaryYears(req.user);
         res.json({ success: true, data });
     } catch (e) { next(e); }
   }
@@ -83,8 +83,8 @@ export class HRController {
     try {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
         const year = YearSchema.parse(req.query.year); 
-        if (req.user && req.user.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
-        const data = await HRService.getSalaryList(lineUserId, year);
+        if (req.user?.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
+        const data = await HRService.getSalaryList(req.user, year);
         res.json({ success: true, data });
     } catch (e) { next(e); }
   }
@@ -93,8 +93,8 @@ export class HRController {
     try {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
         const id = SalaryIdSchema.parse(req.query.id);
-        if (req.user && req.user.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
-        const data = await HRService.getSalaryDetail(lineUserId, id);
+        if (req.user?.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
+        const data = await HRService.getSalaryDetail(req.user, id);
         res.json({ success: true, data });
     } catch (e) { next(e); }
   }
@@ -103,8 +103,8 @@ export class HRController {
     try {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
         const year = YearSchema.parse(req.query.year);
-        if (req.user && req.user.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
-        const data = await HRService.getSalarySummary(lineUserId, year);
+        if (req.user?.lineUserId !== lineUserId) return res.status(403).json({ success: false, message: 'Forbidden: User mismatch' });
+        const data = await HRService.getSalarySummary(req.user, year);
         res.json({ success: true, data });
     } catch (e) { next(e); }
   }
@@ -115,7 +115,7 @@ export class HRController {
         const year = YearSchema.parse(req.query.year);
         const month = MonthSchema.parse(req.query.month);
 
-        if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
+        if (!(await HRController.canAct(req, lineUserId, 'attendance'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
 
         const data = await HRService.getTeamAttendance(lineUserId, year, month);
         res.json({ success: true, data });
@@ -128,7 +128,7 @@ export class HRController {
         const year = YearSchema.parse(req.query.year);
         const month = MonthSchema.parse(req.query.month);
 
-        if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
+        if (!(await HRController.canAct(req, lineUserId, 'attendance'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
 
         const data = await HRService.getPersonalAttendance(lineUserId, year, month);
         res.json({ success: true, data });
@@ -138,7 +138,7 @@ export class HRController {
   static async getLeaveStatus(req: Request, res: Response, next: NextFunction) {
     try {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
-        if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
+        if (!(await HRController.canAct(req, lineUserId, 'attendance'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
         const data = await HRService.getLeaveStatus(lineUserId);
         res.json({ success: true, data });
     } catch (e) { next(e); }
@@ -147,7 +147,7 @@ export class HRController {
   static async getAuditList(req: Request, res: Response, next: NextFunction) {
     try {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
-        if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
+        if (!(await HRController.canAct(req, lineUserId, 'audit'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
         const data = await HRService.getAuditList(lineUserId);
         res.json({ success: true, data });
     } catch (e) { next(e); }
@@ -158,7 +158,7 @@ export class HRController {
         const { approvalKeys } = ApproveRequestSchema.parse(req.body);
         const lineUserId = LineUserIdSchema.parse(req.body.lineUserId);
 
-        if (!(await HRController.canAct(req, lineUserId))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
+        if (!(await HRController.canAct(req, lineUserId, 'audit'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
 
         res.setHeader('Content-Type', 'application/x-ndjson');
         res.setHeader('Cache-Control', 'no-cache');
@@ -182,6 +182,31 @@ export class HRController {
     try {
         const data = await HRService.getUsagesStats();
         res.json({ success: true, data });
+    } catch (e) { next(e); }
+  }
+
+  // Global totals only. Keep the personal schedule list scoped to its owner.
+  static async getTodayCounts(_req: Request, res: Response, next: NextFunction) {
+    try {
+        const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(new Date());
+        const gte = new Date(date + 'T00:00:00+08:00');
+        const today = { gte, lt: new Date(gte.getTime() + 86400000) };
+        const [tasks, instant] = await Promise.all([
+            prisma.scheduledTask.groupBy({
+                by: ['status'], _count: true,
+                where: { scheduledAt: today, status: { in: ['PENDING', 'RUNNING', 'COMPLETED'] } }
+            }),
+            // CHECK_IN also covers retroactive requests. Only immediate punches log GPS.
+            prisma.usageLog.aggregate({
+                where: { createdAt: today, action: 'CHECK_IN', details: { startsWith: 'GPS:' } },
+                _sum: { count: true }
+            })
+        ]);
+        const count = (status: string) => tasks.find(t => t.status === status)?._count ?? 0;
+        return res.json({ success: true, data: {
+            pending: count('PENDING') + count('RUNNING'),
+            completed: count('COMPLETED') + (instant._sum.count ?? 0)
+        } });
     } catch (e) { next(e); }
   }
 
@@ -326,14 +351,14 @@ export class HRController {
           const existing = await tx.scheduledTask.findMany({
             where: { userId: user.id, status: { in: ['PENDING','RUNNING','COMPLETED','UNKNOWN'] },
               scheduledAt: { gte: new Date(first + 'T00:00:00+08:00') } },
-            select: { kind: true, scheduledAt: true, status: true }
+            select: { kind: true, scheduledAt: true }
           });
           const occupied = new Set<string>();
           const uncertain = new Map<string, string[]>();
           for (const task of existing) {
             const local = new Date(task.scheduledAt.getTime() + 28800000).toISOString();
             const date = local.slice(0, 10);
-            if (task.kind && task.status !== 'UNKNOWN') occupied.add(date + task.kind);
+            if (task.kind === 'CHECK_IN' || task.kind === 'CHECK_OUT') occupied.add(date + task.kind);
             else uncertain.set(date, [...(uncertain.get(date) || []), local.slice(11, 19)]);
           }
           const created = [];

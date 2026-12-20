@@ -29,7 +29,7 @@ async function run(){
  assert.equal(WebhookController.validateSignature('{}','bad'),false)
  const {token}=await AuthService.bindUser(uid,mock)
  const auth=await AuthService.verifyToken(token)
- assert.equal(auth.exp-auth.iat,43200)
+ assert.equal(auth.exp-auth.iat,7 * 86400)
  setSession({cookie(name,v,opts){
    assert.equal(name,'__Host-ehr')
    assert(opts.secure && opts.httpOnly && opts.sameSite==='lax')
@@ -39,7 +39,7 @@ async function run(){
  assert.equal(creds.cookies,'example-cookie')
  assert.notEqual(creds.dbUser.cookies,creds.cookies)
  await AuthService.bindUser(actor,{...mock,empId:'B'})
- await DelegationService.grantDelegation(uid,actor,new Date(Date.now()+60000),['attendance'])
+ await DelegationService.grantByEmpId(uid,{granteeEmpId:'B',expiresAt:new Date(Date.now()+60000).toISOString(),scopes:['attendance']})
  assert(await DelegationService.canActAs(actor,uid,'attendance'))
  assert(!await DelegationService.canActAs(actor,uid,'audit'))
  assert(!await DelegationService.resolveActable(actor,uid))

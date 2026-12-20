@@ -1,4 +1,4 @@
-import { session } from './session';
+import { session, setSession } from './session';
 import { Request, Response, NextFunction } from 'express';
 import { AuthService } from '../services/auth.service';
 
@@ -14,7 +14,7 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
   const token = session(req);
   if (token) {
     try {
-      const decoded = await AuthService.verifyToken(token);
+      const decoded = await AuthService.verifyToken(token, (value, ttl) => setSession(res, value, ttl));
       req.user = decoded;
       return next();
     } catch (e) {

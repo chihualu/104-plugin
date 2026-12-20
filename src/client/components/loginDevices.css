@@ -1,0 +1,15 @@
+.login-devices { margin: 12px; padding: 10px 16px 16px; background: #fff; border-radius: 14px; border: 1px solid #e5ded3; overflow-wrap: anywhere; }
+.login-devices .ld-head, .login-devices .ld-meta, .login-devices .ld-nav { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.login-devices .ld-head:only-child { margin-bottom: -6px; }
+.login-devices .ld-head button { display: flex; align-items: center; gap: 6px; padding: 0; border: none; background: transparent; color: var(--color-primary); min-height: 40px; cursor: pointer; }
+.login-devices .ld-title { font-size: 17px; font-weight: 700; flex: 1; }
+.login-devices .ld-refresh { font-size: 14px; }
+.login-devices p, .login-devices .ld-meta, .login-devices .ld-account { font-size: 13px; line-height: 1.65; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.login-devices p { margin: 6px 0 12px; }
+.login-devices .ld-row { padding: 14px 0; border-top: 1px solid #eee8df; }
+.login-devices .ld-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 15px; margin: 2px 0 6px; }
+.login-devices .ld-tag { border-radius: 5px; padding: 2px 6px; font-size: 12px; background: #e3f1e8; color: #235339; }
+.login-devices .ld-tag.new { background: #fff0d6; color: #834505; }
+.login-devices .ld-meta button { flex: none; min-height: 36px; }
+.login-devices form { display: flex; gap: 6px; margin: 6px 0; }
+.login-devices input { flex: 1; min-width: 0; border: 1px solid #cfc4b8; padding: 7px; font-size: 16px; border-radius: 6px; }

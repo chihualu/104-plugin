@@ -307,7 +307,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
       let color = 'default';
       let text = status;
       switch(status) {
-          case 'UNKNOWN': color = 'warning'; text = '待核對'; break;
+          case 'UNKNOWN': color = 'warning'; text = '結果不明'; break;
           case 'RUNNING': color = 'primary'; text = '執行中'; break;
           case 'PENDING': color = 'primary'; text = '等待中'; break;
           case 'COMPLETED': color = 'success'; text = '已執行'; break;
@@ -323,7 +323,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
   };
 
   return (
-    <div style={{ background: 'var(--color-background)', minHeight: '100vh', paddingBottom: 50 }}>
+    <div className="ehr-page bookings">
       <NavBar onBack={onBack}>預約打卡</NavBar>
       
       <Tabs activeKey={activeTab} onChange={setActiveTab}>
@@ -428,9 +428,9 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
 
         <Tabs.Tab title='待執行' key='pending' {...({ icon: <ClockCircleOutline /> } as any)}>
             {pendingTasks.length > 0 && (
-                 <div style={{ padding: '12px 16px', background: 'var(--color-background)' }}>
-                    <Button block color='danger' shape='rounded' onClick={handleCancelAll} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
-                        <DeleteOutline /> 一鍵取消所有任務
+                 <div className="booking-tools">
+                    <Button color='danger' fill='none' size='small' onClick={handleCancelAll} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+                        <DeleteOutline /> 取消全部待執行預約
                     </Button>
                  </div>
             )}
@@ -445,9 +445,9 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
                             </Button>
                         }
                     >
-                        <div style={{ fontSize: 18 }}>
-                            <span style={{ fontWeight: 'bold' }}>{dayjs(task.scheduledAt).format('MM/DD HH:mm:ss')}</span>
-                            <span style={{ fontSize: 13, color: 'var(--color-text-tertiary)', marginLeft: 8 }}>
+                        <div className="booking-time">
+                            <strong>{dayjs(task.scheduledAt).format('MM/DD　HH:mm:ss')}</strong>
+                            <span>
                                 {task.lat.toFixed(4)}, {task.lng.toFixed(4)}
                             </span>
                         </div>
@@ -469,9 +469,9 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
                         onClick={() => showHistoryDetail(task)}
                         arrow
                     >
-                        <div style={{ fontSize: 18 }}>
-                            <span style={{ fontWeight: 'bold' }}>{dayjs(task.scheduledAt).format('MM/DD HH:mm:ss')}</span>
-                            <span style={{ fontSize: 13, color: 'var(--color-text-tertiary)', marginLeft: 8 }}>
+                        <div className="booking-time">
+                            <strong>{dayjs(task.scheduledAt).format('MM/DD　HH:mm:ss')}</strong>
+                            <span>
                                 {task.lat.toFixed(4)}, {task.lng.toFixed(4)}
                             </span>
                         </div>
@@ -524,7 +524,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
                             {!selectedTask.kind && ['PENDING','COMPLETED'].includes(selectedTask.status) &&
                               <div>{['CHECK_IN','CHECK_OUT'].map(kind => <Button key={kind} size="small"
                                 onClick={() => classify(selectedTask, kind)}>標為{kind === 'CHECK_IN' ? '上班' : '下班'}</Button>)}</div>}
-                            {selectedTask.status === 'UNKNOWN' && <div>請先到 104 核對出勤，避免重複打卡。</div>}
+                            {selectedTask.status === 'UNKNOWN' && <div>未收到打卡成功回應，實際結果以 104 出勤紀錄為準。</div>}
                             {selectedTask.actorId && <div>建立者編號 {selectedTask.actorId}</div>}
                             {selectedTask.cancelledBy && <div>取消者編號 {selectedTask.cancelledBy}</div>}
                             <div>建立時間 {dayjs(selectedTask.createdAt).format('YYYY-MM-DD HH:mm:ss')}</div>

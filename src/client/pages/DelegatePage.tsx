@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { NavBar, List, Button, Input, Toast, Card, Dialog, Empty } from 'antd-mobile';
+import { NavBar, Button, Toast, Dialog } from 'antd-mobile';
+import { UserRound, UsersRound } from 'lucide-react';
 import axios from 'axios';
 
 interface Props {
@@ -11,12 +12,17 @@ export default function DelegatePage({ onBack, onEnterProxy }: Props) {
   const labels: Record<string, string> = { checkin: '打卡與補卡', attendance: '出勤與假勤', audit: '查閱與簽核', schedule: '預約與取消' };
   const [scopes, setScopes] = useState<string[]>([]);
   const [days, setDays] = useState(30);
-  const describe = (row: any) => row.scopes.map((s: string) => labels[s]).join('、') + (row.expiresAt ? ' 至 ' + new Date(row.expiresAt).toLocaleDateString() : '（不限期）');
+  const [saving, setSaving] = useState(false);
+  const [giving,setGiving] = useState(false);
+  const [loading,setLoading] = useState(true);
+  const [failed,setFailed] = useState(false);
   const [actingFor, setActingFor] = useState<any[]>([]);
   const [granted, setGranted] = useState<any[]>([]);
   const [empIdInput, setEmpIdInput] = useState('');
 
   const load = async () => {
+    setLoading(true);
+    setFailed(false);
     try {
       const [r1, r2] = await Promise.all([
         axios.get('/api/delegation/acting-for'),
@@ -25,25 +31,40 @@ export default function DelegatePage({ onBack, onEnterProxy }: Props) {
       if (r1.data.success) setActingFor(r1.data.data || []);
       if (r2.data.success) setGranted(r2.data.data || []);
     } catch (e) {
-      Toast.show('載入失敗');
-    }
+      setFailed(true);
+    } finally { setLoading(false); }
   };
 
   useEffect(() => { load(); }, []);
 
   const onGrant = async () => {
     const empId = empIdInput.trim();
-    if (!empId) return Toast.show('請輸入員編');
+    if (!empId) { Toast.show('請輸入員編'); return; }
+    if (saving || !scopes.length) return;
+    setSaving(true);
     try {
-      const res = await axios.post('/api/delegation/grant', { granteeEmpId: empId, scopes, expiresAt: new Date(Date.now() + days * 86400000).toISOString() });
+      const replace = granted.some(g => g.granteeEmpId === empId);
+      const all = scopes.length === 4;
+      const confirmed = await Dialog.confirm({
+        title: replace ? '確認替換既有授權' : '確認代理授權',
+        content: `員編 ${empId} 將獲得${all ? '全部四項權限' : '以下權限'}，有效 ${days} 天。\n${scopes.map(s => labels[s]).join('、')}`,
+        confirmText: all ? '授予全部四項' : '確認授權'
+      });
+      if (!confirmed) return;
+      const res = await axios.post('/api/delegation/grant', {
+        granteeEmpId: empId, scopes, confirmAllScopes: all,
+        expiresAt: new Date(Date.now() + days * 86400000).toISOString()
+      });
       if (res.data.success) {
         Toast.show({ icon: 'success', content: '授權成功' });
         setEmpIdInput('');
+        setScopes([]);
+        setDays(30);
         load();
       }
     } catch (e: any) {
       Toast.show(e.response?.data?.message || '授權失敗');
-    }
+    } finally { setSaving(false); }
   };
 
   const onRevoke = async (granteeLineUserId: string, empId: string) => {
@@ -61,68 +82,48 @@ export default function DelegatePage({ onBack, onEnterProxy }: Props) {
   };
 
   return (
-    <div style={{ background: 'var(--color-background)', minHeight: '100vh' }}>
+    <div className="ehr-page">
       <NavBar onBack={onBack}>代理設定</NavBar>
-      <div style={{ padding: 12 }}>
-        {/* 區塊一：以他人身分操作 */}
-        <Card title='以他人身分操作' style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
-            以下同事已授權你代理。僅能使用列出的權限（薪資與個人設定仍為你本人）。
-          </div>
-          {actingFor.length === 0 ? (
-            <Empty description='目前沒有人授權你代理' />
-          ) : (
-            <List>
-              {actingFor.map((a) => (
-                <List.Item
-                  key={a.granterLineUserId}
-                  extra={
-                    <Button size='small' color='primary' onClick={() => onEnterProxy({ lineUserId: a.granterLineUserId, empId: a.granterEmpId })}>
-                      代理
-                    </Button>
-                  }
-                >
-                  {a.granterEmpId} · {describe(a)} <span style={{ fontSize: 12, color: '#999' }}>{a.granterCompanyId}</span>
-                </List.Item>
-              ))}
-            </List>
-          )}
-        </Card>
-
-        {/* 區塊二：授權他人代理我 */}
-        <Card title='授權他人代理我'>
-          {Object.entries(labels).map(([key, text]) => <label key={key} style={{display:'block',padding:'6px'}}>
-            <input type="checkbox" checked={scopes.includes(key)} onChange={e => setScopes(e.target.checked ? [...scopes,key] : scopes.filter(v => v !== key))}/> {text}
-          </label>)}
-          有效期限 <select value={days} onChange={e => setDays(Number(e.target.value))}>{[1,7,30,90,365].map(d => <option key={d} value={d}>{d} 天</option>)}</select>
-          <p>再次授權會替換原權限。撤銷或到期後，已建立的預約仍會執行，請另行取消。</p>
-          <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
-            輸入同公司同事的員編，授權對方代理你的帳號（薪資不開放）。對方需已綁定本系統。
-          </div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-            <Input placeholder='同事員編' value={empIdInput} onChange={setEmpIdInput} />
-            <Button color='primary' disabled={!scopes.length} onClick={() => { onGrant(); }}>授權</Button>
-          </div>
-          {granted.length === 0 ? (
-            <Empty description='尚未授權任何人' />
-          ) : (
-            <List>
-              {granted.map((g) => (
-                <List.Item
-                  key={g.granteeLineUserId}
-                  extra={
-                    <Button size='small' color='danger' fill='outline' onClick={() => onRevoke(g.granteeLineUserId, g.granteeEmpId)}>
-                      撤銷
-                    </Button>
-                  }
-                >
-                  {g.granteeEmpId} · {describe(g)}
-                </List.Item>
-              ))}
-            </List>
-          )}
-        </Card>
-      </div>
+      <main className="desk">
+        <div className="switcher">
+          <button aria-pressed={!giving} onClick={() => setGiving(false)}>我可代理的人 · {actingFor.length}</button>
+          <button aria-pressed={giving} onClick={() => setGiving(true)}>我的代理人 · {granted.length}</button>
+        </div>
+        <p className="hint">{giving ? '授權已綁定的同公司同事，替你處理指定事項。' : '只可操作同事授權的項目。薪資與個人設定仍屬於你本人。'}</p>
+        {loading ? <p role="status">讀取代理名單中…</p> : failed ? <Button block onClick={load}>載入失敗，重新讀取</Button> : <>
+          {(giving ? granted : actingFor).map(row => {
+            const id = giving ? row.granteeEmpId : row.granterEmpId;
+            return <section key={giving ? row.granteeLineUserId : row.granterLineUserId} className="paper person">
+              <div className="account">
+                <span className="avatar"><UserRound/></span>
+                <div><strong>{id}</strong><small>{row.expiresAt ? '有效至 ' + new Date(row.expiresAt).toLocaleDateString('zh-TW') : '不限期'}</small></div>
+                {giving ? <Button size="small" fill="outline" color="danger" onClick={() => onRevoke(row.granteeLineUserId,id)}>撤銷</Button>
+                  : <Button size="small" color="primary" onClick={() => onEnterProxy({lineUserId:row.granterLineUserId,empId:id})}>開始代理</Button>}
+              </div>
+              <div className="scope-tags">{row.scopes.map((key:string) => <span key={key}>{labels[key]}</span>)}</div>
+            </section>;
+          })}
+          {!(giving ? granted : actingFor).length && <section className="paper no-people">
+            <UsersRound size={32}/><strong>{giving ? '尚未指定代理人' : '目前沒有可代理的同事'}</strong>
+            {!giving && <button onClick={() => setGiving(true)}>設定我的代理人 →</button>}
+          </section>}
+          {giving && <>
+            {granted.some(g => !g.expiresAt) && <p className="hint">既有不限期授權仍有效。可重新授權並指定期限。</p>}
+            <h2>新增或更新授權</h2>
+            <section className="paper grant">
+              <label>同事員編<input placeholder="輸入完整員編" value={empIdInput} onChange={e=>setEmpIdInput(e.target.value)} /></label>
+              <fieldset><legend>代理權限</legend>
+                <div>{Object.entries(labels).map(([key,text]) => <label key={key}>
+                  <input type="checkbox" checked={scopes.includes(key)} onChange={e=>setScopes(e.target.checked ? [...scopes,key] : scopes.filter(v=>v!==key))}/>{text}
+                </label>)}</div>
+              </fieldset>
+              <label>有效期限<select value={days} onChange={e=>setDays(Number(e.target.value))}>{[1,7,30,90,365].map(d=><option key={d} value={d}>{d} 天</option>)}</select></label>
+              <p className="hint">再次授權會替換原權限。撤銷或到期後，已建立的預約仍會執行，請另行取消。</p>
+              <Button block color="primary" loading={saving} disabled={!empIdInput.trim() || !scopes.length || saving} onClick={onGrant}>確認授權內容</Button>
+            </section>
+          </>}
+        </>}
+      </main>
     </div>
   );
 }

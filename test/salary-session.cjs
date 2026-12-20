@@ -27,21 +27,29 @@ axios.defaults.adapter = async config => {
 const {AuthService:auth} = require('../src/server/services/auth.service')
 const {HRService:hr} = require('../src/server/services/hr.service')
 const {mergeCookies} = require('../src/server/adapters/hr104.cookies')
-const {seal} = require('../src/server/encryption')
+const {seal,open} = require('../src/server/encryption')
 const db = new (require('@prisma/client').PrismaClient)()
 const uid = 'offline-salary-'+Date.now()
 async function run() {
   assert.equal(mergeCookies('A=a; B=b', ['A=; Max-Age=0','B=b; Expires=Wed, 01 Jan 2020 00:00:00 GMT']), '')
-  await auth.bindUser(uid,{groupUBINo:'00000000',companyID:'1',empId:'DEMO',password:'mock'})
+  const {token}=await auth.bindUser(uid,{groupUBINo:'00000000',companyID:'1',empId:'DEMO',password:'mock'})
+  const session=await auth.verifyToken(token)
+  const jar=async()=>{
+    const row=await db.loginSession.findUniqueOrThrow({where:{id:session.jti}})
+    if (!row.salaryCookies) return ''
+    assert.ok(row.salaryCookies.startsWith('v1.'))
+    return open(row.salaryCookies,uid,'salary:'+session.jti+':'+row.salaryGrant)
+  }
   const creds = () => auth.getUserCredentials(uid)
   assert.equal((await creds()).cookies,'A=x==; B=2')
   await db.userBinding.update({where:{lineUserId:uid},data:{cookies:seal(
     'A=x==; Path=/; HttpOnly; B=2; Domain=example.invalid; SameSite=Lax; Secure',uid,'cookie')}})
-  await hr.verifySalaryCode(uid,'mock')
-  assert.equal((await creds()).cookies,'A=x==; B=2')
-  assert.deepEqual(await hr.getSalaryYears(uid),years)
-  assert.deepEqual(await hr.getSalaryList(uid,'2026'),list)
-  assert.equal((await hr.getSalaryDetail(uid,'1')).html,'mock')
+  const original=(await creds()).dbUser.cookies
+  await hr.verifySalaryCode(session,'mock')
+  assert.equal(await jar(),'A=x==; B=2')
+  assert.deepEqual(await hr.getSalaryYears(session),years)
+  assert.deepEqual(await hr.getSalaryList(session,'2026'),list)
+  assert.equal((await hr.getSalaryDetail(session,'1')).html,'mock')
   const suffixes = ['language=zh-tw&code=mock','language=zh-tw','year=2026&language=zh-tw','SALARY_CLOSE_ID=1&language=zh-tw']
   requests.slice(1).forEach(({headers:h,body},i) => {
     assert.equal(h.Cookie,'A=x==; B=2')
@@ -51,19 +59,21 @@ async function run() {
     assert.equal(body,'key=%2502ABC%2540&groupUBINo=00000000&companyID=1&account=DEMO&'+suffixes[i])
   })
   mode='rotate'
-  await hr.verifySalaryCode(uid,'mock')
-  assert.equal((await creds()).cookies,'A=x==; B=3; C=4')
+  await hr.verifySalaryCode(session,'mock')
+  assert.equal(await jar(),'A=x==; B=3; C=4')
   mode='parallel'
-  await Promise.all([hr.getSalaryYears(uid),hr.getSalaryList(uid,'2026')])
-  const current=await creds()
-  assert.match(current.cookies,/GetEmpSalaryYear=new/)
-  assert.match(current.cookies,/GetEmpSalaryName=new/)
-  assert.ok(current.dbUser.cookies.startsWith('v1.'))
+  await Promise.all([hr.getSalaryYears(session),hr.getSalaryList(session,'2026')])
+  const current=await jar()
+  assert.match(current,/GetEmpSalaryYear=new/)
+  assert.match(current,/GetEmpSalaryName=new/)
+  assert.equal((await creds()).dbUser.cookies,original)
   for (const [m,code,status] of [['404','SALARY_NOT_FOUND',502],['bad','SALARY_FORMAT',502],['reject','SALARY_CODE',422]]) {
     mode=m
-    await assert.rejects(hr.verifySalaryCode(uid,'mock'),e=>e.status===status && e.salaryCode===code)
+    await assert.rejects(hr.verifySalaryCode(session,'mock'),e=>e.status===status && e.salaryCode===code)
+    assert.equal(await jar(),'')
+    await assert.rejects(hr.getSalaryYears(session),{salaryCode:'SALARY_SESSION'})
   }
-  assert.equal((await creds()).cookies,current.cookies)
+  assert.equal((await creds()).dbUser.cookies,original)
   console.log('PASS salary XML, forms, headers, legacy cleanup, preservation, rotation, concurrent encrypted merge, deletion, error mapping')
 }
 run().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>db.$disconnect())

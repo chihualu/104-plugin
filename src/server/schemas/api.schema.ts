@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const LineUserIdSchema = z.string().min(1).max(256);
 export const GroupUBINoSchema = z.string().regex(/^\d{8}$/);
 export const CompanyIDSchema = z.string().min(1).max(256);
-export const EmpIdSchema = z.string().min(1).max(256);
+export const EmpIdSchema = z.string().trim().min(1).max(256);
 export const PasswordSchema = z.string().min(1).max(256);
 
 // New Schemas for Query Parameters
@@ -37,7 +37,7 @@ export const CheckInNowRequestSchema = z.object({
 });
 
 export const SalaryVerifySchema = z.object({
-  code: z.string().min(1)
+  code: z.string().trim().min(1).max(256)
 });
 
 export const ApproveRequestSchema = z.object({

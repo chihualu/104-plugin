@@ -1,10 +1,9 @@
 import { PrismaClient } from '@prisma/client';
-import { mergeCookies } from '../adapters/hr104.cookies';
-import { open, seal } from '../encryption';
+import { verifySalary, withSalaryAccess } from './salaryAccess';
 import * as cheerio from 'cheerio';
-import { AuthService } from './auth.service';
+import { AuthService, type LoginClaims } from './auth.service';
 import { CompanyService } from './company.service';
-import { HR104Adapter } from '../adapters/hr104.adapter';
+import { HR104Adapter, type AuthParams } from '../adapters/hr104.adapter';
 import { logger } from '../utils/logger';
 import { enqueue } from './mobile';
 
@@ -23,6 +22,13 @@ const ITEM_DELAY_MS = 500;
 import { DelegationService } from './delegation.service';
 
 const prisma = new PrismaClient();
+const RETRY_DELAYS: readonly (number | undefined)[] = [5000, 10000, 15000];
+export const UNCERTAIN = '前次打卡結果不明';
+
+function withinPunchWindow(scheduled: Date, at: number) {
+  const taipeiDay = (ms: number) => Math.floor((ms + 8 * 3600000) / 86400000);
+  return at <= scheduled.getTime() + 600000 && taipeiDay(at) === taipeiDay(scheduled.getTime());
+}
 
 export class HRService {
   
@@ -84,26 +90,20 @@ export class HRService {
     await this.logUsage(creds.dbUser.id, 'CHECK_IN', 1, `GPS: ${payload.lat},${payload.lng}`, actorLineUserId);
   }
 
-  /**
-   * 執行一筆排程打卡。
-   *
-   * `opts.retryDelay`（由 SchedulerService 在還有重試額度時傳入）：
-   * 遇到「連線階段就失敗」時**不**寫 FAILED，原樣往外拋、任務維持 PENDING，
-   * 交給排程器稍後重試。其餘錯誤一律當場終局處理，因為請求可能已送達 104，
-   * 重打會變成兩筆打卡紀錄。
-   */
-  static async executeScheduledTask(taskId: number, opts?: { retryDelay?: number | null }) {
+  static async executeScheduledTask(taskId: number) {
     const claim = await prisma.scheduledTask.updateMany({
       where: { id: taskId, status: 'PENDING', OR: [{ retryAt: null }, { retryAt: { lte: new Date() } }], scheduledAt: { gte: new Date(Date.now() - 600000), lte: new Date() } },
       data: { status: 'RUNNING', retryAt: null }
     });
     if (!claim.count) return;
     let submitted = false;
+    let uncertain = false;
     try {
       // 1. Get Task
       const task = await prisma.scheduledTask.findUnique({ where: { id: taskId } });
       if (!task || task.status !== 'RUNNING') throw new Error('Task not found or not pending');
 
+      uncertain = task.result === UNCERTAIN;
       if (!task.triggeredAt) {
         await prisma.scheduledTask.update({ where: { id: taskId }, data: { triggeredAt: new Date() } });
       }
@@ -115,14 +115,34 @@ export class HRService {
 
       const creds = await AuthService.getUserCredentials(user.lineUserId);
 
-      // 3. Call 104 API
-      await HR104Adapter.insertCard(creds, {
-        lat: task.lat,
-        lng: task.lng,
-        address: '',
-        memo: ''
-      });
-
+      if (!withinPunchWindow(task.scheduledAt, Date.now())) {
+        throw new Error('已超過當日補執行時限');
+      }
+      try {
+        await HR104Adapter.insertCard(creds, {
+          lat: task.lat, lng: task.lng, address: '', memo: ''
+        }, true);
+      } catch (error: any) {
+        const status = error?.response?.status;
+        uncertain ||= status >= 500 || ['ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT'].includes(error?.code);
+        const transient = error?.response
+          ? [502, 503, 504].includes(status)
+          : NETWORK_ERROR_CODES.includes(error?.code);
+        const delay = RETRY_DELAYS[task.retryCount];
+        const retryAt = delay ? new Date(Date.now() + delay) : null;
+        if (transient && retryAt && withinPunchWindow(task.scheduledAt, retryAt.getTime())) {
+          await prisma.scheduledTask.updateMany({
+            where: { id: taskId, status: 'RUNNING' },
+            data: {
+              status: 'PENDING', retryAt, retryCount: { increment: 1 },
+              result: uncertain ? UNCERTAIN : null
+            }
+          });
+          logger.warn({ taskId, retryAt, msg: '預約打卡暫時失敗，已安排重試' });
+          return;
+        }
+        throw error;
+      }
       submitted = true;
       // Commit the result and delivery jobs together. Never retry a submitted punch.
       await prisma.$transaction(async tx => {
@@ -140,11 +160,7 @@ export class HRService {
         logger.error({ taskId, msg: '打卡已送出，狀態寫入異常' });
         return;
       }
-      if (opts?.retryDelay && this.isConnectError(e)) {
-        await prisma.scheduledTask.updateMany({ where: { id: taskId, status: 'RUNNING' }, data: { status: 'PENDING', retryAt: new Date(Date.now() + opts.retryDelay), retryCount: { increment: 1 } } });
-        throw e;
-      }
-      await this.failScheduledTask(taskId, e);
+      await this.failScheduledTask(taskId, e, uncertain);
       throw e;
     }
   }
@@ -160,19 +176,7 @@ export class HRService {
     });
   }
 
-  /** 與 SchedulerService 同一套判準：只有「連線都還沒建立」才算重打安全。 */
-  private static isConnectError(e: any): boolean {
-    if (!e || e.response) return false;
-    return ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT'].includes(e.code);
-  }
-
-  /**
-   * 終局失敗保留綁定，無法確認是否送達時交由使用者核對。
-   * 原本失敗是完全靜默的，使用者往往月底對帳才發現漏打卡；失敗一定要當下就讓本人知道，
-   * 才來得及手動補打。
-   */
-  private static async failScheduledTask(taskId: number, e: any) {
-    const uncertain = ['ECONNRESET', 'ECONNABORTED'].includes(e?.code) || e?.response?.status >= 500;
+  private static async failScheduledTask(taskId: number, e: any, uncertain: boolean) {
     await prisma.$transaction(async tx => {
       const updated = await tx.scheduledTask.updateMany({
         where: { id: taskId, status: 'RUNNING' },
@@ -189,47 +193,21 @@ export class HRService {
     });
   }
 
-  private static async salaryCredentials(lineUserId: string) {
-    const creds = await AuthService.getUserCredentials(lineUserId);
-    const { id, sessionVersion, encryptedToken } = creds.dbUser;
-    // Summary and list requests can overlap. Merge changes into the latest
-    // encrypted jar under the binding lock, never into a replacement session.
-    const saveCookies = (headers?: string[] | string) => prisma.$transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM "UserBinding" WHERE id = ${id} FOR UPDATE`;
-      const row = await tx.userBinding.findFirst({
-        where: { id, lineUserId, sessionVersion, encryptedToken }, select: { cookies: true }
-      });
-      if (!row) throw Object.assign(new Error('綁定已變更，請重新登入'), { status: 401 });
-      const current = row.cookies ? open(row.cookies, lineUserId, 'cookie') : '';
-      const merged = mergeCookies(current, headers);
-      if (current !== merged) {
-        await tx.userBinding.update({ where: { id }, data: {
-          cookies: merged ? seal(merged, lineUserId, 'cookie') : null
-        } });
-      }
-      return merged;
-    });
-    return { ...creds, saveCookies };
+  static async verifySalaryCode(session: LoginClaims, code: string) {
+    return verifySalary(session, code);
   }
 
-  static async verifySalaryCode(lineUserId: string, code: string) {
-    await HR104Adapter.verifySalaryCode(await this.salaryCredentials(lineUserId), code);
+  static async getSalaryYears(session: LoginClaims) {
+    return withSalaryAccess(session, creds => HR104Adapter.getSalaryYears(creds));
   }
 
-  static async getSalaryYears(lineUserId: string) {
-    const creds = await this.salaryCredentials(lineUserId);
-    return HR104Adapter.getSalaryYears(creds);
+  static async getSalaryList(session: LoginClaims, year: string) {
+    return withSalaryAccess(session, creds => HR104Adapter.getSalaryList(creds, year));
   }
 
-  static async getSalaryList(lineUserId: string, year: string) {
-    const creds = await this.salaryCredentials(lineUserId);
-    return await HR104Adapter.getSalaryList(creds, year);
-  }
+  static async getSalaryDetail(session: LoginClaims, id: string) {
+    const rawHtml = await withSalaryAccess(session, creds => HR104Adapter.getSalaryDetail(creds, id));
 
-  static async getSalaryDetail(lineUserId: string, id: string) {
-    const creds = await this.salaryCredentials(lineUserId);
-    const rawHtml = await HR104Adapter.getSalaryDetail(creds, id);
-    
     if (!rawHtml) return { html: '', items: [] };
 
     const html = HR104Adapter.unescapeHTML(rawHtml);
@@ -273,9 +251,11 @@ export class HRService {
     return { html, items };
   }
 
-  static async getSalarySummary(lineUserId: string, year: string) {
+  static async getSalarySummary(session: LoginClaims, year: string) {
+    return withSalaryAccess(session, (creds, check) => this.buildSalarySummary(creds, year, check));
+  }
 
-    const creds = await this.salaryCredentials(lineUserId);
+  private static async buildSalarySummary(creds: AuthParams, year: string, check: () => Promise<void>) {
     const list = await HR104Adapter.getSalaryList(creds, year);
     if (list.length === 0) return { tax: 0, income: 0, deduction: 0, real: 0 };
 
@@ -283,6 +263,7 @@ export class HRService {
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
     for (let i = 0; i < list.length; i += 5) {
+        await check();
         const chunk = list.slice(i, i + 5);
         const details = await Promise.all(chunk.map((item: any) => 
             HR104Adapter.getSalaryDetail(creds, item.SALARY_CLOSE_ID)

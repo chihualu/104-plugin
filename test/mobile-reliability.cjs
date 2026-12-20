@@ -60,7 +60,7 @@ async function run() {
   console.log('PASS legacy shift classification')
   const retry = await add({})
   HR104Adapter.insertCard = async () => {throw Object.assign(new Error('offline'),{code:'ECONNREFUSED'})}
-  await assert.rejects(HRService.executeScheduledTask(retry.id,{retryDelay:30000}))
+  await HRService.executeScheduledTask(retry.id)
   const saved = await db.scheduledTask.findUniqueOrThrow({where:{id:retry.id}})
   assert.ok(saved.retryAt > new Date() && saved.retryCount===1 && saved.status==='PENDING')
   HR104Adapter.insertCard = async () => {cards++}
@@ -70,8 +70,11 @@ async function run() {
   await SchedulerService.checkMissed(Date.now())
   assert.equal((await db.scheduledTask.findUniqueOrThrow({where:{id:unknown.id}})).status,'UNKNOWN')
   await drain()
+  HR104Adapter.verifySalaryCode = async () => {}
+  await HRService.verifySalaryCode(session,'mock')
   HR104Adapter.getSalaryList = async () => { throw {response:{status:403}} }
-  await assert.rejects(HRService.getSalaryList(uid,'2026'))
+  await assert.rejects(HRService.getSalaryList(session,'2026'), {salaryCode:'SALARY_SESSION'})
+  await assert.rejects(HRService.getSalaryYears(session), {salaryCode:'SALARY_SESSION'})
   await AuthService.verifyToken(token)
   console.log('PASS durable retry, uncertain result, 403 preserves binding')
   usage=20

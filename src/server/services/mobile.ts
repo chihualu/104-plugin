@@ -98,7 +98,7 @@ mobileRoutes.post('/test', async (req, res) => {
   res.json({ accepted: results.includes(true) });
 });
 
-const important = new Set(['failure', 'missed', 'expired', 'monthly']);
+const important = new Set(['failure', 'missed', 'expired', 'monthly', 'newDevice']);
 export async function enqueue(lineUserId: string, event: keyof Pref | 'test', body: string, taskId?: number, tx?: Prisma.TransactionClient): Promise<Notice[]> {
   if (!tx) return db.$transaction(client => enqueue(lineUserId, event, body, taskId, client));
   const user = await tx.userBinding.findUnique({ where: { lineUserId },

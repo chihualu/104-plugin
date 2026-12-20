@@ -4,6 +4,7 @@ import { App } from './App'
 import { installAuthInterceptor } from './auth'
 import 'antd-mobile/es/global' // Ant Design Mobile Global Styles
 import './theme.css' // Custom Theme Overrides
+import './workspace.css'
 
 installAuthInterceptor()
 
