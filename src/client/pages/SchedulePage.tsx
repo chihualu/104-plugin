@@ -1,6 +1,7 @@
+import BookingDetail from '../components/BookingDetail';
 import { useState, useEffect, useRef } from 'react';
-import { NavBar, Tabs, Calendar, List, Button, Switch, Input, Toast, Tag, AutoCenter, InfiniteScroll, Card, Dialog } from 'antd-mobile';
-import { AddOutline, UnorderedListOutline, ClockCircleOutline, CloseOutline, DeleteOutline } from 'antd-mobile-icons';
+import { NavBar, Tabs, Calendar, List, Button, Switch, Input, Toast, Tag, AutoCenter, InfiniteScroll, Dialog } from 'antd-mobile';
+import { AddOutline, UnorderedListOutline, ClockCircleOutline, DeleteOutline } from 'antd-mobile-icons';
 import axios from 'axios';
 import LocationPicker from '../components/LocationPicker';
 import dayjs from 'dayjs';
@@ -488,85 +489,9 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
         </Tabs.Tab>
       </Tabs>
 
-      {/* Custom Full Screen Detail Overlay */}
-      {selectedTask && (
-        <div style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            zIndex: 1000,
-            background: 'var(--color-background)',
-            display: 'flex',
-            flexDirection: 'column'
-        }}>
-            <div style={{ 
-                padding: '16px', 
-                background: 'var(--adm-card-background)', 
-                borderBottom: '1px solid rgba(0,0,0,0.05)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.02)'
-            }}>
-                <div style={{ fontSize: 18, fontWeight: 'bold' }}>預約詳情</div>
-                <div onClick={() => setSelectedTask(null)} style={{ padding: 4 }}>
-                    <CloseOutline fontSize={24} />
-                </div>
-            </div>
-            
-            <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
-                <Card style={{ borderRadius: 12 }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                        <div>
-                            <div style={{ fontSize: 14, color: 'var(--color-text-secondary)', marginBottom: 4 }}>預約時間</div>
-                            <div style={{ fontSize: 18, fontWeight: 'bold' }}>{dayjs(selectedTask.scheduledAt).format('YYYY-MM-DD HH:mm:ss')}</div>
-                        </div>
-                        
-                        <div>
-                            <div>任務編號 {selectedTask.id}</div>
-                            <div>類型 {selectedTask.kind === 'CHECK_IN' ? '上班' : selectedTask.kind === 'CHECK_OUT' ? '下班' : '舊預約，未分類'}</div>
-                            {!selectedTask.kind && ['PENDING','COMPLETED'].includes(selectedTask.status) &&
-                              <div>{['CHECK_IN','CHECK_OUT'].map(kind => <Button key={kind} size="small"
-                                onClick={() => classify(selectedTask, kind)}>標為{kind === 'CHECK_IN' ? '上班' : '下班'}</Button>)}</div>}
-                            {selectedTask.status === 'UNKNOWN' && <div>未收到打卡成功回應，實際結果以 104 出勤紀錄為準。</div>}
-                            {selectedTask.actorId && <div>建立者編號 {selectedTask.actorId}</div>}
-                            {selectedTask.cancelledBy && <div>取消者編號 {selectedTask.cancelledBy}</div>}
-                            <div>建立時間 {dayjs(selectedTask.createdAt).format('YYYY-MM-DD HH:mm:ss')}</div>
-                            <div>首次觸發 {selectedTask.firstTriggeredAt ? dayjs(selectedTask.firstTriggeredAt).format('YYYY-MM-DD HH:mm:ss') : '無觸發紀錄'}</div>
-                            {selectedTask.attempts?.slice(1).map((at: string, i: number) =>
-                              <div key={at}>重試 {i + 1} · {dayjs(at).format('YYYY-MM-DD HH:mm:ss')}</div>)}
-                            <div>狀態更新 {dayjs(selectedTask.updatedAt).format('YYYY-MM-DD HH:mm:ss')}</div>
-                        </div>
-
-                        <div>
-                            <div style={{ fontSize: 14, color: 'var(--color-text-secondary)', marginBottom: 4 }}>狀態</div>
-                            <div style={{ display: 'flex' }}>{renderStatus(selectedTask.status)}</div>
-                        </div>
-
-                        <div>
-                            <div style={{ fontSize: 14, color: 'var(--color-text-secondary)', marginBottom: 4 }}>GPS 座標</div>
-                            <div style={{ fontSize: 16 }}>{selectedTask.lat}, {selectedTask.lng}</div>
-                        </div>
-
-                        <div>
-                            <div style={{ fontSize: 14, color: 'var(--color-text-secondary)', marginBottom: 4 }}>執行結果</div>
-                            <div style={{ 
-                                background: 'rgba(0,0,0,0.04)', 
-                                padding: 12, 
-                                borderRadius: 8,
-                                color: selectedTask.status === 'FAILED' ? 'var(--adm-color-danger)' : 'var(--color-text)',
-                                lineHeight: 1.5
-                            }}>
-                                {selectedTask.result || '無訊息'}
-                            </div>
-                        </div>
-                    </div>
-                </Card>
-            </div>
-        </div>
-      )}
+      {selectedTask && <BookingDetail task={selectedTask}
+        close={() => setSelectedTask(null)}
+        classify={kind => classify(selectedTask, kind)} />}
     </div>
   );
 }
