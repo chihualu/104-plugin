@@ -1,9 +1,24 @@
 import BatchLog from '../components/BatchLog';
 import { useEffect, useState } from 'react';
-import { Button, Toast, AutoCenter, CheckList, Modal, ProgressBar, NavBar } from 'antd-mobile';
+import { Button, Toast, Modal, ProgressBar, NavBar } from 'antd-mobile';
 import axios from 'axios';
 import FullScreenLoading from '../components/FullScreenLoading';
 import { postNdjson } from '../ndjson';
+
+interface Approval {
+  EnWorksheetDataID: string;
+  WorksheetDataNO?: string;
+  ApplyName?: string;
+  ApplyDeptName?: string;
+  ApplyDatetime?: string;
+  WsdStatus?: string;
+  _category?: string;
+  leave?: { kind:string; start:string; end:string; hours:string } | null;
+}
+
+function category(item: Approval) {
+  return item._category?.replace(/^Provision_/, '').trim() || '其他表單';
+}
 
 interface Props {
   lineUserId: string;
@@ -11,24 +26,33 @@ interface Props {
 }
 
 export default function AuditPage({ lineUserId, onBack }: Props) {
-  const [auditList, setAuditList] = useState<any[]>([]);
+  const [auditList, setAuditList] = useState<Approval[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [loadingAudit, setLoadingAudit] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const keys = [...new Set(auditList.map(item => item.EnWorksheetDataID).filter(Boolean))];
+  const all = keys.length > 0 && selectedKeys.length === keys.length;
   const [progress, setProgress] = useState({ visible: false, title: '', current: 0, total: 0, logs: [] as string[] });
 
   useEffect(() => {
+    const ctl = new AbortController();
     setLoadingAudit(true);
-    axios.get(`/api/audit/list?lineUserId=${lineUserId}`)
-      .then(res => {
-        if (res.data.success) {
-          const list = Array.isArray(res.data.data) ? res.data.data : [];
-          setAuditList(list);
-          setSelectedKeys(list.filter((i: any) => i.EnWorksheetDataID).map((i: any) => i.EnWorksheetDataID));
-        }
+    setFailed(false);
+    setAuditList([]);
+    setSelectedKeys([]);
+    axios.get('/api/audit/list', {params:{lineUserId, leave:1},signal:ctl.signal})
+      .then(({data}) => {
+        if (ctl.signal.aborted) return;
+        if (!data.success || !Array.isArray(data.data)) throw new Error('invalid list');
+        const list: Approval[] = data.data;
+        setAuditList(list);
+        setSelectedKeys([...new Set(list.map(item => item.EnWorksheetDataID).filter(Boolean))]);
       })
-      .catch(() => Toast.show('無法取得簽核清單'))
-      .finally(() => setLoadingAudit(false));
-  }, [lineUserId]);
+      .catch(() => { if (!ctl.signal.aborted) setFailed(true); })
+      .finally(() => { if (!ctl.signal.aborted) setLoadingAudit(false); });
+    return () => ctl.abort();
+  }, [lineUserId,retry]);
 
   const onApprove = async () => {
     if (selectedKeys.length === 0) return;
@@ -94,61 +118,56 @@ export default function AuditPage({ lineUserId, onBack }: Props) {
   );
 
   return (
-    <div style={{ background: 'var(--color-background)', minHeight: '100vh', paddingBottom: 'calc(96px + env(safe-area-inset-bottom))' }}>
+    <div className="ehr-page">
       <NavBar onBack={onBack}>表單簽核</NavBar>
-      
-      <FullScreenLoading visible={loadingAudit} text='讀取中...' />
-      
-      {!loadingAudit && (
-        <div style={{ padding: 12 }}>
-          {auditList.length === 0 ? (
-            <AutoCenter className="empty">目前沒有待簽核文件</AutoCenter>
-          ) : (
-            <>
-              <div style={{ marginBottom: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong>已選 {selectedKeys.length} ／ 共 {auditList.length} 筆</strong>
-                  <Button size='small' onClick={() => {
-                    if (selectedKeys.length === auditList.length) setSelectedKeys([]);
-                    else setSelectedKeys(auditList.map(i => i.EnWorksheetDataID));
-                  }}>
-                    {selectedKeys.length === auditList.length ? '取消全選' : '全選'}
-                  </Button>
-              </div>
-
-              <div className="paper audit-list">
-                <CheckList
-                  multiple
-                  value={selectedKeys}
-                  onChange={v => setSelectedKeys(v as string[])}
-                >
-                  {auditList.map((item, idx) => (
-                    <CheckList.Item key={item.EnWorksheetDataID || idx} value={item.EnWorksheetDataID || `unknown_${idx}`}>
-                      <div style={{ padding: '4px 0' }}>
-                        <div style={{ fontWeight: 'bold' }}>{item.ApplyName || '未知'} <span style={{fontWeight:'normal', fontSize:12}}>({item._category || '表單'})</span></div>
-                        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
-                          {item.ApplyDatetime} | {item.WsdStatus}
-                        </div>
-                        <div style={{ fontSize: 12 }}>{item.ApplyDeptName}</div>
-                      </div>
-                    </CheckList.Item>
-                  ))}
-                </CheckList>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {auditList.length > 0 && (
+      <FullScreenLoading visible={loadingAudit} text="讀取中…" />
+      {!loadingAudit && <main className="desk approvals">
+        {failed ? <div className="empty">無法取得簽核清單
+          <Button block onClick={() => setRetry(n => n+1)}>重新讀取</Button>
+        </div> : !auditList.length ? <div className="empty">目前沒有待簽核文件</div> : <>
+          <div className="approval-count">
+            <strong>已選 {selectedKeys.length} ／ 共 {auditList.length} 筆</strong>
+            <Button size="small" disabled={!keys.length} onClick={() => setSelectedKeys(all ? [] : keys)}>
+              {all ? '取消全選' : '全選'}
+            </Button>
+          </div>
+          {[...new Set(auditList.map(category))].map(title => {
+            const group = auditList.filter(item => category(item) === title);
+            return <section key={title}>
+              <h2>{title} · {group.length} 筆</h2>
+              {group.map((item,i) => {
+                const id = item.EnWorksheetDataID;
+                const checked = selectedKeys.includes(id);
+                return <label className={'paper approval' + (checked ? ' chosen' : '')} key={i}>
+                  <input type="checkbox" checked={checked} disabled={!id} onChange={() =>
+                    setSelectedKeys(current => current.includes(id) ? current.filter(k => k !== id) : [...current,id])} />
+                  <span className="approval-body">
+                    <span className="approval-person"><strong>{item.ApplyName || '未提供姓名'}</strong>
+                      {item.ApplyDeptName && <span>{item.ApplyDeptName}</span>}
+                    </span>
+                    {title.includes('請假單') && <span className="approval-leave">
+                      <strong>{item.leave?.kind || '假別未取得'}</strong>
+                      {item.leave?.hours && <b>{item.leave.hours}</b>}
+                      <span>{item.leave?.start && item.leave.end
+                        ? item.leave.start + ' 至 ' + (item.leave.end.split(' ')[0] === item.leave.start.split(' ')[0]
+                          ? item.leave.end.split(' ')[1] : item.leave.end)
+                        : '未取得完整假勤日期，請至 104 核對'}</span>
+                    </span>}
+                    {item.WsdStatus && <span className="approval-stage">{item.WsdStatus}</span>}
+                    <span className="approval-field">申請時間 <b>{item.ApplyDatetime || '未提供'}</b></span>
+                    <span className="approval-field">表單單號 <b>{item.WorksheetDataNO || '未提供'}</b></span>
+                    {!id && <small>缺少簽核識別碼，無法選取</small>}
+                  </span>
+                </label>;
+              })}
+            </section>;
+          })}
+        </>}
+      </main>}
+      {!loadingAudit && !failed && auditList.length > 0 && (
         <div className="submit-bar pinned">
-          <Button 
-            block 
-            color='primary' 
-            size='large' 
-            onClick={onApprove} 
-            disabled={selectedKeys.length === 0}
-          >
-            一鍵簽核 ({selectedKeys.length})
+          <Button block color="primary" size="large" onClick={onApprove} disabled={!selectedKeys.length || progress.visible}>
+            一鍵簽核（{selectedKeys.length} 筆）
           </Button>
         </div>
       )}

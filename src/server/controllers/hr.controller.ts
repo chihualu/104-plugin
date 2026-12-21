@@ -148,7 +148,7 @@ export class HRController {
     try {
         const lineUserId = LineUserIdSchema.parse(req.query.lineUserId);
         if (!(await HRController.canAct(req, lineUserId, 'audit'))) return res.status(403).json({ success: false, message: 'Forbidden: 無權代理此帳號' });
-        const data = await HRService.getAuditList(lineUserId);
+        const data = await HRService.getAuditList(lineUserId, req.query.leave === '1');
         res.json({ success: true, data });
     } catch (e) { next(e); }
   }

@@ -547,6 +547,17 @@ export class HR104Adapter {
   }
 
   static async getApprovalKey(auth: AuthParams, wsdID: string) {
+    const row = await this.approvalRow(auth, wsdID);
+    if (!row.ApprovalKey) throw new Error('No ApprovalKey found');
+    return row.ApprovalKey;
+  }
+
+  static async getApprovalShowData(auth: AuthParams, wsdID: string, signal: AbortSignal): Promise<string> {
+    const row = await this.approvalRow(auth, wsdID, signal);
+    return typeof row.ShowData === 'string' ? row.ShowData : '';
+  }
+
+  private static async approvalRow(auth: AuthParams, wsdID: string, signal?: AbortSignal) {
     const params = new URLSearchParams();
     params.append('key', auth.token);
     params.append('groupUBINo', auth.companyId);
@@ -555,13 +566,13 @@ export class HR104Adapter {
     params.append('language', 'zh-tw');
     params.append('wsdID', wsdID);
 
-    const response = await client104.post(`${BASE_URL}/GetWSDShowDataByID`, params.toString(), this.getAxiosConfig(auth.cookies));
+    const response = await client104.post(`${BASE_URL}/GetWSDShowDataByID`, params.toString(), { ...this.getAxiosConfig(auth.cookies), signal });
     const jsonObj = parser.parse(response.data);
     const rawJson = jsonObj.FunctionExecResult?.ReturnObject;
     if (!rawJson) throw new Error('Failed to get detail data');
     try {
       const rows = JSON.parse(rawJson).Tables[0].Rows;
-      if (Array.isArray(rows) && rows.length > 0) return rows[0].ApprovalKey;
+      if (Array.isArray(rows) && rows.length > 0) return rows[0];
       throw new Error('No ApprovalKey found');
     } catch (e) { throw new Error('Parse detail failed'); }
   }

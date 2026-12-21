@@ -1,3 +1,4 @@
+import { parseApprovalLeave } from './approvalLeave';
 import { PrismaClient } from '@prisma/client';
 import { verifySalary, withSalaryAccess } from './salaryAccess';
 import * as cheerio from 'cheerio';
@@ -441,7 +442,7 @@ export class HRService {
     return data;
   }
 
-  static async getAuditList(lineUserId: string) {
+  static async getAuditList(lineUserId: string, includeLeave = false) {
     const creds = await AuthService.getUserCredentials(lineUserId);
     const categories = await HR104Adapter.getApprovalCategories(creds);
     let allItems: any[] = [];
@@ -451,6 +452,24 @@ export class HRService {
         list.forEach((item: any) => item._category = cat.WorksheetName);
         allItems = allItems.concat(list);
       }
+    }
+    if (includeLeave) {
+      // Keep the dashboard and scheduled reminders list-only. Bound the extra
+      // requests on the review page, even when 104 stops responding.
+      const pending = allItems.filter(item => /請假單/.test(item._category) && item.EnWorksheetDataID);
+      const signal = AbortSignal.timeout(10000);
+      const worker = async () => {
+        while (pending.length && !signal.aborted) {
+          const item = pending.shift();
+          try {
+            const html = await HR104Adapter.getApprovalShowData(creds, item.EnWorksheetDataID, signal);
+            item.leave = parseApprovalLeave(html);
+          } catch {
+            item.leave = null;
+          }
+        }
+      };
+      await Promise.all([worker(), worker()]);
     }
     return allItems;
   }
