@@ -15,6 +15,7 @@ L.Icon.Default.mergeOptions({
 interface Props {
   value?: { lat: number; lng: number };
   defaultValue?: { lat: number; lng: number };
+  initialAccuracy?: number;
   onChange: (val: { lat: number; lng: number }) => void;
   onUserPick?: () => void; // 使用者實際選了地點（非 init fallback）時呼叫
 }
@@ -30,8 +31,11 @@ const LocationMarker = ({ position, onChange }: { position: L.LatLng, onChange: 
   return position ? <Marker position={position} /> : null;
 };
 
-export default function LocationPicker({ value, defaultValue, onChange, onUserPick }: Props) {
+export default function LocationPicker({ value, defaultValue, onChange, onUserPick, initialAccuracy }: Props) {
   const [pos, setPos] = useState<L.LatLng | null>(null);
+  const [gps,setGps] = useState(initialAccuracy);
+  const [locating,setLocating] = useState(false);
+  const [chosen,setChosen] = useState(Boolean(value || defaultValue));
   const mapRef = useRef<L.Map>(null);
 
   useEffect(() => {
@@ -58,6 +62,8 @@ export default function LocationPicker({ value, defaultValue, onChange, onUserPi
   }, [value]);
 
   const handleMapClick = (newPos: L.LatLng) => {
+    setChosen(true);
+    setGps(undefined);
     setPos(newPos);
     onChange({ lat: newPos.lat, lng: newPos.lng });
     onUserPick?.(); // 使用者主動選地點（點地圖/公司預設/目前位置/輸入），用以區分 init fallback
@@ -75,21 +81,25 @@ export default function LocationPicker({ value, defaultValue, onChange, onUserPi
 
   const handleCurrentLocation = () => {
       if (!navigator.geolocation) {
-          alert('Geolocation is not supported by your browser');
+          alert('瀏覽器不支援定位');
           return;
       }
+      setLocating(true);
       navigator.geolocation.getCurrentPosition(
           (position) => {
               const { latitude, longitude } = position.coords;
               const newPos = new L.LatLng(latitude, longitude);
               handleMapClick(newPos);
+              setGps(position.coords.accuracy);
+              setLocating(false);
               if (mapRef.current) {
                   mapRef.current.flyTo([latitude, longitude], 15);
               }
           },
           () => {
-              alert('Unable to retrieve your location');
-          }
+              setLocating(false);
+              alert('定位失敗，請確認定位權限。原選取位置未變更。');
+          }, { timeout: 12000 }
       );
   };
 
@@ -101,11 +111,13 @@ export default function LocationPicker({ value, defaultValue, onChange, onUserPi
       }
   };
 
-  if (!pos) return <div>Loading Map...</div>;
+  if (!pos) return <div>載入地圖中…</div>;
 
   return (
     <div>
-      <div style={{ height: '250px', marginBottom: 10, borderRadius: 8, overflow: 'hidden', border: '1px solid rgba(0, 0, 0, 0.12)' }}>
+      <p className="location-state" role="status">{locating ? '定位中…' : gps != null ? '目前位置 · 精度約 ' + Math.round(gps) + ' 公尺' :
+        defaultValue && defaultValue.lat === pos.lat && defaultValue.lng === pos.lng ? '公司預設位置' : chosen ? '自訂位置' : '請在地圖選擇位置'}</p>
+      <div style={{ height: 'clamp(180px, 30dvh, 300px)', marginBottom: 10, borderRadius: 8, overflow: 'hidden', border: '1px solid rgba(0, 0, 0, 0.12)' }}>
         <MapContainer 
             center={pos} 
             zoom={15} 
@@ -114,15 +126,18 @@ export default function LocationPicker({ value, defaultValue, onChange, onUserPi
         >
           <TileLayer
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+            // 全站是 Referrer-Policy: no-referrer（helmet 預設），但 OSM 圖磚政策規定必須帶 Referer，
+            // 沒帶會回「Access blocked」圖磚。只對圖磚放寬為送 origin（不含路徑/hash）。
+            referrerPolicy="strict-origin-when-cross-origin"
           />
           <LocationMarker position={pos} onChange={handleMapClick} />
         </MapContainer>
       </div>
 
       <Space align='center' style={{ marginBottom: 10 }}>
-        <Button size='mini' fill='outline' onClick={handleReset}>公司預設</Button>
-        <Button size='mini' fill='outline' onClick={handleCurrentLocation}>目前位置</Button>
+        <Button disabled={!defaultValue || locating} fill='outline' onClick={handleReset}>公司預設</Button>
+        <Button loading={locating} fill='outline' onClick={handleCurrentLocation}>目前位置</Button>
       </Space>
 
       <div style={{ display: 'flex', gap: 10 }}>

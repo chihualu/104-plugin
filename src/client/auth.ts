@@ -1,35 +1,32 @@
 import axios from 'axios';
 
-const TOKEN_KEY = 'ehr_jwt';
-
-export function getToken(): string | null {
+// The browser owns the HttpOnly cookie. This flag is a UI hint only.
+try { localStorage.removeItem('ehr_jwt'); } catch {}
+export function hasSession() {
+  try { return localStorage.getItem('ehr_session') === '1'; } catch { return false; }
+}
+export function markSession() {
+  try { localStorage.setItem('ehr_session', '1'); } catch {}
+  try { localStorage.setItem('ehr_session_v2_notice', 'done'); } catch {}
+}
+export function showUpgradeNotice() {
+  try { return localStorage.getItem('ehr_session_v2_notice') === 'pending'; } catch { return false; }
+}
+export function clearSession() {
+  try { localStorage.removeItem('ehr_session'); } catch {}
+}
+export function pauseLogin(cachedRejected = false) {
   try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+    if (cachedRejected && hasSession() && !localStorage.getItem('ehr_session_v2_notice')) {
+      localStorage.setItem('ehr_session_v2_notice', 'pending');
+    }
+  } catch {}
+  try { localStorage.setItem('ehr_session', 'signed_out'); } catch {}
+}
+export function loginPaused() {
+  try { return localStorage.getItem('ehr_session') === 'signed_out'; } catch { return false; }
 }
 
-export function setToken(token?: string | null): void {
-  if (!token) return;
-  try {
-    localStorage.setItem(TOKEN_KEY, token);
-  } catch {
-    /* ignore storage errors (e.g. Safari private mode) */
-  }
-}
-
-export function clearToken(): void {
-  try {
-    localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* ignore */
-  }
-}
-
-// 記住 lineUserId，讓 PWA/standalone 開啟時不必每次重做 LINE 登入。
-// （LIFF 的 access token 在 app 關閉後即失效，會逼每次重登；改用本機快取的
-//  lineUserId + 公開的 check-binding 端點重新取得 7 天 token，繞過 LINE 重登。）
 const LINE_UID_KEY = 'ehr_line_uid';
 
 export function getLineUid(): string | null {
@@ -57,26 +54,14 @@ export function clearLineUid(): void {
   }
 }
 
-// Header object for manual fetch() calls (axios calls are covered by the
-// interceptor; fetch is not, so streaming endpoints must spread this in).
-export function authHeader(): Record<string, string> {
-  const token = getToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+export function authHeader() {
+  return { 'X-EHR-Client': '1' };
 }
 
-let installed = false;
-
-// Install a single axios request interceptor that injects the JWT as a
-// Bearer token on every request. It reads from storage on each request, so a
-// freshly stored token (after bind / re-bind) is picked up without re-install.
-export function installAuthInterceptor(): void {
-  if (installed) return;
-  installed = true;
-  axios.interceptors.request.use((config) => {
-    const token = getToken();
-    if (token) {
-      config.headers = config.headers || {};
-      (config.headers as any).Authorization = `Bearer ${token}`;
+export function installAuthInterceptor() {
+  axios.interceptors.request.use(config => {
+    if (new URL(config.url || '/', window.location.href).origin === location.origin) {
+      config.headers.set('X-EHR-Client', '1');
     }
     return config;
   });

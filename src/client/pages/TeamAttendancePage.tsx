@@ -1,5 +1,6 @@
+import { groupAttendance, onlyOvertime, type AttendanceRecord } from '../teamAttendance';
 import { useState, useMemo } from 'react';
-import { NavBar, Button, List, Picker, Tag, AutoCenter, Toast, Tabs, Card } from 'antd-mobile';
+import { NavBar, Button, Picker, Toast } from 'antd-mobile';
 import { SendOutline } from 'antd-mobile-icons';
 import axios from 'axios';
 import liff from '@line/liff';
@@ -10,13 +11,6 @@ interface Props {
   onBack: () => void;
 }
 
-interface AttendanceRecord {
-  empId: string;
-  empName: string;
-  dept: string;
-  date: string;
-  info: string;
-}
 
 interface TeamData {
   leaves: AttendanceRecord[];
@@ -32,6 +26,15 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
   ]);
   
   const [data, setData] = useState<TeamData>({ leaves: [], punches: [] });
+  const [person,setPerson] = useState('');
+  const [showOvertime,setShowOvertime] = useState(false);
+  const [leaveTab,setLeaveTab] = useState(false);
+  const [queried,setQueried] = useState(false);
+  const overtime = data.punches.filter(onlyOvertime).length;
+  const punches = data.punches.filter(row => showOvertime || !onlyOvertime(row));
+  const groups = groupAttendance(leaveTab ? data.leaves : punches);
+  const visible = groups.filter(group => !person || group.id === person);
+  const total = visible.reduce((sum,group) => sum + group.records.length,0);
   const [loading, setLoading] = useState(false);
 
   const pickerColumns = useMemo(() => {
@@ -45,6 +48,7 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
 
   const onQuery = async () => {
     if (!selectedValue[0] || !selectedValue[1]) return;
+    setQueried(false);
     setLoading(true);
     
     try {
@@ -52,12 +56,10 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
       const month = selectedValue[1];
       const res = await axios.get(`/api/team/attendance?lineUserId=${lineUserId}&year=${year}&month=${month}`);
       
-      if (res.data.success) {
-        setData(res.data.data);
-        if (res.data.data.leaves.length === 0 && res.data.data.punches.length === 0) {
-            Toast.show('該月無資料');
-        }
-      }
+      if (!res.data.success) { Toast.show('查詢失敗'); return; }
+      setQueried(true);
+      setPerson('');
+      setData(res.data.data);
     } catch (err: any) {
       console.error(err);
       Toast.show(err.response?.data?.message || '查詢失敗');
@@ -67,20 +69,13 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
   };
 
   const onShare = async () => {
-    if (data.punches.length === 0) return Toast.show('目前沒有打卡異常資料可分享');
-
-    // 統計每個人異常幾筆
-    const summary: Record<string, number> = {};
-    data.punches.forEach(p => {
-        summary[p.empName] = (summary[p.empName] || 0) + 1;
-    });
-
-    const items = Object.entries(summary).slice(0, 10).map(([name, count]) => ({
+    if (leaveTab || !total) return;
+    const items = visible.slice(0, 10).map(({name, records}) => ({
         type: 'box',
         layout: 'horizontal',
         contents: [
             { type: 'text', text: name, size: 'sm', color: '#555555', flex: 0 },
-            { type: 'text', text: `${count} 筆`, size: 'sm', color: '#111111', align: 'end', weight: 'bold' }
+            { type: 'text', text: `${records.length} 筆`, size: 'sm', color: '#111111', align: 'end', weight: 'bold' }
         ]
     }));
 
@@ -103,7 +98,7 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
             type: 'box',
             layout: 'vertical',
             contents: [
-                { type: 'text', text: '以下同仁尚有待處理之打卡紀錄，請儘速補辦：', size: 'xs', color: '#888888', margin: 'md', wrap: true },
+                { type: 'text', text: (showOvertime ? '含超時出勤' : '不含僅超時紀錄') + '，請核對下列出勤紀錄。', size: 'xs', color: '#888888', margin: 'md', wrap: true },
                 { type: 'separator', margin: 'md' },
                 {
                     type: 'box',
@@ -112,7 +107,7 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
                     spacing: 'sm',
                     contents: items.length > 0 ? items : [{ type: 'text', text: '暫無異常' }]
                 },
-                { type: 'text', text: Object.keys(summary).length > 10 ? '...(僅顯示前10筆)' : ' ', size: 'xxs', color: '#aaaaaa', margin: 'xs', align: 'center' }
+                { type: 'text', text: visible.length > 10 ? '僅顯示前 10 人' : ' ', size: 'xxs', color: '#aaaaaa', margin: 'xs', align: 'center' }
             ]
         },
         footer: {
@@ -133,7 +128,6 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
         }
     };
 
-    console.log('Flex Content:', JSON.stringify(flexContent));
 
     try {
         if (!liff.isApiAvailable('shareTargetPicker')) {
@@ -161,92 +155,64 @@ export default function TeamAttendancePage({ lineUserId, onBack }: Props) {
     }
   };
 
-  const renderList = (records: AttendanceRecord[], emptyMsg: string, isPunch: boolean) => {
-    if (records.length === 0) {
-      return <AutoCenter style={{ marginTop: 40, color: 'var(--color-text-tertiary)' }}>{emptyMsg}</AutoCenter>;
-    }
-    return (
-      <List>
-        {records.map((r, idx) => (
-          <List.Item
-            key={idx}
-            prefix={
-              <div style={{ fontSize: 16, fontWeight: 'bold', minWidth: 25 }}>{r.date.split('-')[2]}</div>
-            }
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: 14 }}>
-                <span style={{ fontWeight: 'bold' }}>{r.empName}</span>
-                <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginLeft: 6 }}>{r.dept}</span>
-              </div>
-              <div style={{ textAlign: 'right' }}>
-                <Tag color={isPunch ? 'primary' : 'warning'} style={{ fontSize: 12 }}>
-                  {r.info}
-                </Tag>
-              </div>
-            </div>
-          </List.Item>
-        ))}
-      </List>
-    );
-  };
-
   return (
-    <div style={{ background: 'var(--color-background)', minHeight: '100vh' }}>
+    <div className="ehr-page">
       <NavBar onBack={onBack}>部屬出勤</NavBar>
-      
-      <div style={{ padding: 12, background: 'var(--color-background)' }}>
-        <Button 
-          block 
-          onClick={() => setPickerVisible(true)}
-          style={{ marginBottom: 12 }}
-        >
-          {selectedValue[0]}年 {selectedValue[1]}月
-        </Button>
-        
-        <Button block color='primary' onClick={onQuery} loading={loading}>
-          查詢
-        </Button>
-
-        <Picker
-          columns={pickerColumns}
-          visible={pickerVisible}
-          onClose={() => setPickerVisible(false)}
-          value={selectedValue}
-          onConfirm={v => setSelectedValue(v as (string | null)[])}
-        />
-      </div>
-
-      <FullScreenLoading visible={loading} text='查詢中，請稍候...' />
-
-      {!loading && (data.leaves.length > 0 || data.punches.length > 0) && (
-          <div style={{ padding: '0 12px', marginTop: 8 }}>
-              <Card style={{ borderRadius: 12, background: 'rgba(111, 78, 55, 0.05)', border: '1px dashed #8D6E63' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div>
-                          <div style={{ fontSize: 14, fontWeight: 'bold', color: '#6F4E37' }}>本月異常統計</div>
-                          <div style={{ fontSize: 12, color: '#8D6E63' }}>共 {data.punches.length} 筆待補打卡</div>
-                      </div>
-                      <Button color='primary' size='small' shape='rounded' onClick={() => { onShare(); }} style={{ fontSize: 13 }}>
-                          <SendOutline /> 分享給團隊
-                      </Button>
-                  </div>
-              </Card>
-          </div>
-      )}
-
-      {!loading && (
-        <div style={{ marginTop: 10, background: 'var(--color-background)' }}>
-          <Tabs>
-            <Tabs.Tab title={`請假狀況 (${data.leaves.length})`} key='leaves'>
-              {renderList(data.leaves, '本月無請假紀錄', false)}
-            </Tabs.Tab>
-            <Tabs.Tab title={`打卡紀錄 (${data.punches.length})`} key='punches'>
-              {renderList(data.punches, '本月無打卡紀錄', true)}
-            </Tabs.Tab>
-          </Tabs>
+      <main className="desk team">
+        <div className="team-month">
+          <Button onClick={() => setPickerVisible(true)} disabled={loading}>
+            {selectedValue[0]} 年 {selectedValue[1]} 月 ▾
+          </Button>
+          <Button color="primary" onClick={onQuery} loading={loading}>查詢</Button>
         </div>
-      )}
+        <Picker columns={pickerColumns} visible={pickerVisible} onClose={() => setPickerVisible(false)}
+          value={selectedValue} onConfirm={v => {
+            if (v.join('-') !== selectedValue.join('-')) {
+              setData({leaves:[],punches:[]});
+              setQueried(false);
+              setPerson('');
+            }
+            setSelectedValue(v as (string | null)[]);
+          }} />
+        <FullScreenLoading visible={loading} text="查詢出勤中…" />
+        {!queried && !loading && <div className="empty">選擇月份後，按「查詢」查看出勤與請假紀錄。</div>}
+        {queried && !loading && <>
+          <nav className="team-tabs" aria-label="出勤分類">
+            <button aria-pressed={!leaveTab} onClick={() => { setLeaveTab(false); setPerson(''); }}>
+              打卡異常 <b>{punches.length}</b>
+            </button>
+            <button aria-pressed={leaveTab} onClick={() => { setLeaveTab(true); setPerson(''); }}>
+              請假紀錄 <b>{data.leaves.length}</b>
+            </button>
+          </nav>
+          {!leaveTab && <div className="team-switch">
+            <label htmlFor="show-overtime">顯示超時出勤
+              <small>僅超時 {overtime} 筆 · 其他異常照常顯示</small>
+            </label>
+            <input id="show-overtime" role="switch" type="checkbox" checked={showOvertime}
+              onChange={e => { setShowOvertime(e.target.checked);
+                if (!e.target.checked && person && !visible.some(g => g.records.some(r => !onlyOvertime(r)))) setPerson(''); }} />
+          </div>}
+          {groups.length > 0 && <select className="team-person" aria-label="篩選人員"
+            value={person} onChange={e => setPerson(e.target.value)}>
+            <option value="">全部人員（{groups.length} 人）</option>
+            {groups.map(g => <option key={g.id} value={g.id}>{g.name} · {g.dept}（{g.records.length} 筆）</option>)}
+          </select>}
+          <div className="team-summary">
+            <strong aria-live="polite">{visible.length} 人 · {total} 筆</strong>
+            {!leaveTab && total > 0 && <button onClick={onShare}><SendOutline /> 分享{visible.length > 10 ? '前 10 人' : '篩選結果'}</button>}
+          </div>
+          {!visible.length && <div className="empty">{leaveTab ? '本月無請假紀錄' :
+            overtime && !showOvertime ? '只有超時出勤，開啟上方開關即可查看。' : '本月無打卡異常'}</div>}
+          {visible.map(group => <article className="paper team-card" key={group.id}>
+            <header><strong>{group.name}</strong><small>{group.dept}</small><b>{group.records.length} 筆</b></header>
+            {group.records.map((row,i) => <div key={i}>
+              <time dateTime={row.date}>{row.date.slice(5).replace('-', '/')}</time>
+              <span className={leaveTab ? 'leave' : onlyOvertime(row) ? 'overtime' : 'exception'}>{row.info || '未提供明細'}</span>
+            </div>)}
+          </article>)}
+        </>}
+      </main>
     </div>
   );
 }

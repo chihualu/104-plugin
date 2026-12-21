@@ -1,5 +1,7 @@
 # 104 eHR Assistant (LIFF App)
 
+[容器版 2.2.0 安全設定、升級及還原](SECURITY-OPERATIONS.md)
+
 這是一個專為 **104 eHR 系統** 打造的優化工具，旨在提升員工與主管的操作體驗。透過 LINE LIFF 整合，提供更現代化、更快速的自動化操作介面。
 
 ## ✨ 全新現代化 UI/UX 升級 (v1.3.0+)

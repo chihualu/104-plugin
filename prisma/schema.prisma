@@ -19,16 +19,61 @@ model UserBinding {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
   
+  sessionVersion Int @default(0)
+  sessions LoginSession[]
+  loginDevices LoginDevice[]
+  devices PushDevice[]
+  notices Notice[]
+  preference NoticePreference?
   logs              UsageLog[]
   scheduledTasks    ScheduledTask[]
   grantsGiven       Delegation[] @relation("Granter")
   grantsReceived    Delegation[] @relation("Grantee")
 }
 
+// Only the signed browser cookie carries the JWT. Each login owns its salary grant.
+model LoginSession {
+  id            String      @id @db.Uuid
+  publicId      String      @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deviceHash    String?     @unique
+  device        LoginDevice? @relation(fields: [deviceHash], references: [deviceHash], onDelete: SetNull)
+  deviceLabel   String      @default("舊版登入")
+  createdAt     DateTime    @default(now())
+  lastSeenAt    DateTime    @default(now())
+  newDevice     Boolean     @default(false)
+  bindingId     Int
+  binding       UserBinding @relation(fields: [bindingId], references: [id], onDelete: Cascade)
+  expiresAt     DateTime
+  salaryGrant   String?     @db.Uuid
+  salaryUntil   DateTime?
+  salaryCookies String?
+
+  @@index([bindingId])
+  @@index([expiresAt])
+}
+
+// Recognition only. Possession of a device cookie never grants access.
+model LoginDevice {
+  deviceHash  String       @id
+  bindingId   Int
+  binding     UserBinding  @relation(fields: [bindingId], references: [id], onDelete: Cascade)
+  lastLoginAt DateTime
+  session     LoginSession?
+
+  @@index([bindingId])
+  @@index([lastLoginAt])
+}
+
 model ScheduledTask {
   id          Int      @id @default(autoincrement())
   userId      Int
   user        UserBinding @relation(fields: [userId], references: [id])
+  retryCount Int @default(0)
+  retryAt DateTime?
+  kind String?
+  actorId Int?
+  cancelledBy Int?
+  triggeredAt DateTime?
   scheduledAt DateTime // Target execution time
   lat         Float
   lng         Float
@@ -58,6 +103,7 @@ model Delegation {
   granter    UserBinding @relation("Granter", fields: [granterId], references: [id])
   granteeId  Int         // 操作者（被授權可代理的人）
   grantee    UserBinding @relation("Grantee", fields: [granteeId], references: [id])
+  scopes     String[]    @default([])
   active     Boolean     @default(true)
   expiresAt  DateTime?   // 選填，到期後失效
   createdAt  DateTime    @default(now())
@@ -65,4 +111,45 @@ model Delegation {
 
   @@unique([granterId, granteeId])
   @@index([granteeId, active])
+}
+
+model PushDevice {
+  id Int @id @default(autoincrement())
+  owner Int
+  user UserBinding @relation(fields: [owner], references: [id], onDelete: Cascade)
+  endpoint String @unique
+  keys Json
+  label String
+  updatedAt DateTime @updatedAt
+  @@index([owner])
+}
+
+model Notice {
+  id Int @id @default(autoincrement())
+  owner Int
+  user UserBinding @relation(fields: [owner], references: [id], onDelete: Cascade)
+  event String
+  channel String
+  taskId Int?
+  body String @default("")
+  deviceId Int?
+  attempts Int @default(0)
+  retryAt DateTime?
+  readAt DateTime?
+  deliveryKey String @unique @default(uuid())
+  @@index([retryAt])
+  outcome String
+  createdAt DateTime @default(now())
+  @@index([owner, createdAt])
+}
+
+model NoticePreference {
+  owner Int @id
+  user UserBinding @relation(fields: [owner], references: [id], onDelete: Cascade)
+  channels Json
+}
+// Migration-only archive. No access for the application role.
+model LegacyEnvelope {
+  bindingId Int @id
+  sealed String
 }

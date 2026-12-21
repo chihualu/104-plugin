@@ -1,0 +1,4 @@
+FROM postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+# Run as postgres from process start, without the root privilege switch helper.
+RUN rm /usr/local/bin/gosu && mkdir -p /backups && chown postgres:postgres /backups
+USER postgres

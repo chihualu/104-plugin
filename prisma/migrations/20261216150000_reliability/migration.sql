@@ -1,0 +1,12 @@
+ALTER TABLE "UserBinding" ADD COLUMN "sessionVersion" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "ScheduledTask" ADD COLUMN "retryCount" INTEGER NOT NULL DEFAULT 0, ADD COLUMN "retryAt" TIMESTAMP(3);
+ALTER TABLE "Notice" ADD COLUMN "taskId" INTEGER, ADD COLUMN "body" TEXT NOT NULL DEFAULT '',
+  ADD COLUMN "deviceId" INTEGER, ADD COLUMN "attempts" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN "retryAt" TIMESTAMP(3), ADD COLUMN "readAt" TIMESTAMP(3), ADD COLUMN "deliveryKey" TEXT;
+UPDATE "Notice" SET "deliveryKey" = gen_random_uuid()::text;
+ALTER TABLE "Notice" ALTER COLUMN "deliveryKey" SET NOT NULL;
+CREATE UNIQUE INDEX "Notice_deliveryKey_key" ON "Notice"("deliveryKey");
+CREATE INDEX "Notice_retryAt_idx" ON "Notice"("retryAt");
+ALTER TABLE "Notice" ADD FOREIGN KEY ("owner") REFERENCES "UserBinding"(id) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "PushDevice" ADD FOREIGN KEY ("owner") REFERENCES "UserBinding"(id) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "NoticePreference" ADD FOREIGN KEY ("owner") REFERENCES "UserBinding"(id) ON DELETE CASCADE ON UPDATE CASCADE;

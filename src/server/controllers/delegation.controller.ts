@@ -26,21 +26,12 @@ export class DelegationController {
   }
 
   // 本人(granter)授權同公司某員編的同事代理
-  static async grant(req: Request, res: Response) {
+  static async grant(req: Request, res: Response, next: NextFunction) {
     try {
       if (!req.user) return res.status(401).json({ success: false, message: 'Unauthorized' });
-      const { granteeEmpId, expiresAt } = req.body;
-      if (!granteeEmpId) return res.status(400).json({ success: false, message: '請提供被授權人員編' });
-      let exp: Date | null = null;
-      if (expiresAt) {
-        exp = new Date(expiresAt);
-        if (isNaN(exp.getTime())) return res.status(400).json({ success: false, message: 'expiresAt 日期格式無效' });
-      }
-      await DelegationService.grantByEmpId(req.user.lineUserId, String(granteeEmpId), exp);
+      await DelegationService.grantByEmpId(req.user.lineUserId, req.body);
       res.json({ success: true });
-    } catch (e: any) {
-      res.status(400).json({ success: false, message: e.message });
-    }
+    } catch (e) { next(e); }
   }
 
   // 本人(granter)撤銷對某操作者的授權（granteeLineUserId 由 granted 清單取得）

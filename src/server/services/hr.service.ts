@@ -1,20 +1,35 @@
+import { parseApprovalLeave } from './approvalLeave';
 import { PrismaClient } from '@prisma/client';
-import { LRUCache } from 'lru-cache';
+import { verifySalary, withSalaryAccess } from './salaryAccess';
 import * as cheerio from 'cheerio';
-import { AuthService } from './auth.service';
+import { AuthService, type LoginClaims } from './auth.service';
 import { CompanyService } from './company.service';
-import { HR104Adapter } from '../adapters/hr104.adapter';
+import { HR104Adapter, type AuthParams } from '../adapters/hr104.adapter';
 import { logger } from '../utils/logger';
-import { LineBotService } from './lineBot.service';
+import { enqueue } from './mobile';
+
+/** 網路層錯誤碼——用來區分「104 連不上」與「這張單據本身有問題」。 */
+const NETWORK_ERROR_CODES = [
+  'ECONNABORTED', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND',
+  'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT',
+];
+/** 連續這麼多筆網路層失敗就中止整批。 */
+const MAX_CONSECUTIVE_NET_FAILS = 3;
+/**
+ * 批次處理每筆之間的間隔——刻意放慢，避免短時間對 104 送出大量請求。
+ * 17 筆會累積 8 秒，佔整批時間的比重不低，所以統計時要跟 API 耗時分開列出。
+ */
+const ITEM_DELAY_MS = 500;
 import { DelegationService } from './delegation.service';
 
 const prisma = new PrismaClient();
+const RETRY_DELAYS: readonly (number | undefined)[] = [5000, 10000, 15000];
+export const UNCERTAIN = '前次打卡結果不明';
 
-// Cache setup: 10 mins TTL
-const salaryCache = new LRUCache<string, any>({
-  max: 500,
-  ttl: 1000 * 60 * 10,
-});
+function withinPunchWindow(scheduled: Date, at: number) {
+  const taipeiDay = (ms: number) => Math.floor((ms + 8 * 3600000) / 86400000);
+  return at <= scheduled.getTime() + 600000 && taipeiDay(at) === taipeiDay(scheduled.getTime());
+}
 
 export class HRService {
   
@@ -31,7 +46,7 @@ export class HRService {
     let worksheetId = companyConfig?.checkIn?.fixedWorksheetId;
     const searchKeyword = companyConfig?.checkIn?.searchKeyword || defaultConfig?.searchKeyword || '刷卡';
 
-    if (!worksheetId && creds.companyId !== 'TEST') {
+    if (!worksheetId) {
         try {
             const sheets = await HR104Adapter.getRequestWorksheets(creds);
             const targetSheet = sheets.find((s: any) => s.WorksheetName && s.WorksheetName.includes(searchKeyword));
@@ -47,7 +62,7 @@ export class HRService {
 
     for (const [index, date] of dates.entries()) {
         // 代理操作：每筆前重新確認授權仍有效（撤銷後立即停止）。本人 canActAs 短路、零成本。
-        if (actorLineUserId && !(await DelegationService.canActAs(actorLineUserId, lineUserId))) {
+        if (actorLineUserId && !(await DelegationService.canActAs(actorLineUserId, lineUserId, 'checkin'))) {
             if (progressCallback) progressCallback({ type: 'progress', index: index + 1, total: dates.length, key: date, status: 'error', error: '代理授權已撤銷，停止後續' });
             break;
         }
@@ -77,10 +92,23 @@ export class HRService {
   }
 
   static async executeScheduledTask(taskId: number) {
+    const claim = await prisma.scheduledTask.updateMany({
+      where: { id: taskId, status: 'PENDING', OR: [{ retryAt: null }, { retryAt: { lte: new Date() } }], scheduledAt: { gte: new Date(Date.now() - 600000), lte: new Date() } },
+      data: { status: 'RUNNING', retryAt: null }
+    });
+    if (!claim.count) return;
+    let submitted = false;
+    let uncertain = false;
     try {
       // 1. Get Task
       const task = await prisma.scheduledTask.findUnique({ where: { id: taskId } });
-      if (!task || task.status !== 'PENDING') throw new Error('Task not found or not pending');
+      if (!task || task.status !== 'RUNNING') throw new Error('Task not found or not pending');
+
+      uncertain = task.result === UNCERTAIN;
+      if (!task.triggeredAt) {
+        await prisma.scheduledTask.update({ where: { id: taskId }, data: { triggeredAt: new Date() } });
+      }
+      await HRService.logUsage(task.userId, 'SCHEDULE_TRIGGER', 1, String(task.id));
 
       // 2. Get User Credentials
       const user = await prisma.userBinding.findUnique({ where: { id: task.userId } });
@@ -88,95 +116,99 @@ export class HRService {
 
       const creds = await AuthService.getUserCredentials(user.lineUserId);
 
-      // 3. Call 104 API
-      await HR104Adapter.insertCard(creds, {
-        lat: task.lat,
-        lng: task.lng,
-        address: '',
-        memo: ''
+      if (!withinPunchWindow(task.scheduledAt, Date.now())) {
+        throw new Error('已超過當日補執行時限');
+      }
+      try {
+        await HR104Adapter.insertCard(creds, {
+          lat: task.lat, lng: task.lng, address: '', memo: ''
+        }, true);
+      } catch (error: any) {
+        const status = error?.response?.status;
+        uncertain ||= status >= 500 || ['ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT'].includes(error?.code);
+        const transient = error?.response
+          ? [502, 503, 504].includes(status)
+          : NETWORK_ERROR_CODES.includes(error?.code);
+        const delay = RETRY_DELAYS[task.retryCount];
+        const retryAt = delay ? new Date(Date.now() + delay) : null;
+        if (transient && retryAt && withinPunchWindow(task.scheduledAt, retryAt.getTime())) {
+          await prisma.scheduledTask.updateMany({
+            where: { id: taskId, status: 'RUNNING' },
+            data: {
+              status: 'PENDING', retryAt, retryCount: { increment: 1 },
+              result: uncertain ? UNCERTAIN : null
+            }
+          });
+          logger.warn({ taskId, retryAt, msg: '預約打卡暫時失敗，已安排重試' });
+          return;
+        }
+        throw error;
+      }
+      submitted = true;
+      // Commit the result and delivery jobs together. Never retry a submitted punch.
+      await prisma.$transaction(async tx => {
+        const completed = await tx.scheduledTask.update({
+          where: { id: task.id, status: 'RUNNING' },
+          data: { status: 'COMPLETED', result: 'Success' }
+        });
+        await enqueue(user.lineUserId, 'success', '預約打卡成功，完成時間 ' + this.tpeTime(completed.updatedAt), taskId, tx);
       });
-
-      // 4. Update Status
-      await prisma.scheduledTask.update({
-        where: { id: task.id },
-        data: { status: 'COMPLETED', result: 'Success' }
-      });
-
-      // 5. Log to UsageLog
-      await prisma.usageLog.create({
-          data: {
-            userId: task.userId,
-            action: 'SCHEDULE',
-            count: 1,
-            details: `Executed successfully`
-          }
-      });
-
-      // 6. Notify User via LINE
-      const timeStr = new Date(task.scheduledAt).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      await LineBotService.pushMessage(user.lineUserId, `【預約打卡通知】\n您預約於 ${timeStr} 的自動打卡已執行成功。`);
-
-      logger.info({ msg: `Scheduled task ${task.id} for user ${user.empId} completed successfully` });
+      await this.logUsage(task.userId, 'SCHEDULE', 1, String(taskId));
+      logger.info({ msg: `Scheduled task ${task.id} completed successfully` });
       return { success: true };
     } catch (e: any) {
-      await prisma.scheduledTask.update({
-        where: { id: taskId },
-        data: { status: 'FAILED', result: e.message }
-      });
-
-      // Handle 403 Forbidden specifically (Token Expired)
-      if (e.response && e.response.status === 403) {
-          const task = await prisma.scheduledTask.findUnique({ where: { id: taskId } });
-          const user = await prisma.userBinding.findUnique({ where: { id: task?.userId } });
-          if (user) {
-              await this.handle403(user.lineUserId);
-              await LineBotService.pushMessage(user.lineUserId, 
-                  `【系統通知】由於您的 104 登入憑證已失效，系統已自動解除您的帳號綁定。請重新進入 App 進行綁定，以確保後續功能正常。`);
-          }
+      if (submitted) {
+        logger.error({ taskId, msg: '打卡已送出，狀態寫入異常' });
+        return;
       }
-
+      await this.failScheduledTask(taskId, e, uncertain);
       throw e;
     }
   }
 
-  private static async handle403(lineUserId: string) {
-    logger.warn({ msg: '403 Detected, invalidating user binding', lineUserId });
-    try {
-        await prisma.userBinding.delete({ where: { lineUserId } });
-    } catch (e) {
-        // Might already be deleted
-    }
+  /** 台北時區的 HH:mm:ss（不依賴主機 TZ 設定）。 */
+  private static tpeTime(at: Date | string): string {
+    return new Date(at).toLocaleTimeString('zh-TW', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZone: 'Asia/Taipei',
+    });
   }
 
-  static async verifySalaryCode(lineUserId: string, code: string) {
-    const creds = await AuthService.getUserCredentials(lineUserId);
-    const newCookies = await HR104Adapter.verifySalaryCode(creds, code);
-    if (newCookies) {
-        await prisma.userBinding.update({ where: { id: creds.dbUser.id }, data: { cookies: newCookies } });
-    }
+  private static async failScheduledTask(taskId: number, e: any, uncertain: boolean) {
+    await prisma.$transaction(async tx => {
+      const updated = await tx.scheduledTask.updateMany({
+        where: { id: taskId, status: 'RUNNING' },
+        data: { status: uncertain ? 'UNKNOWN' : 'FAILED', result: String(e?.message ?? e).slice(0, 500) }
+      });
+      if (!updated.count) return;
+      const task = await tx.scheduledTask.findUniqueOrThrow({
+        where: { id: taskId }, include: { user: { select: { lineUserId: true } } }
+      });
+      const expired = e?.status === 403 && !e.response;
+      const message = expired ? '104 綁定需要重新驗證，請重新登入。'
+        : '預約 ' + this.tpeTime(task.scheduledAt) + ' 未確認成功，請先核對出勤紀錄。';
+      await enqueue(task.user.lineUserId, expired ? 'expired' : 'failure', message, taskId, tx);
+    });
   }
 
-  static async getSalaryYears(lineUserId: string) {
-    const creds = await AuthService.getUserCredentials(lineUserId);
-    return HR104Adapter.getSalaryYears(creds);
+  static async verifySalaryCode(session: LoginClaims, code: string) {
+    return verifySalary(session, code);
   }
 
-  static async getSalaryList(lineUserId: string, year: string) {
-    try {
-        const creds = await AuthService.getUserCredentials(lineUserId);
-        return await HR104Adapter.getSalaryList(creds, year);
-    } catch (e: any) {
-        if (e.response && e.response.status === 403) {
-            await this.handle403(lineUserId);
-        }
-        throw e;
-    }
+  static async getSalaryYears(session: LoginClaims) {
+    return withSalaryAccess(session, creds => HR104Adapter.getSalaryYears(creds));
   }
 
-  static async getSalaryDetail(lineUserId: string, id: string) {
-    const creds = await AuthService.getUserCredentials(lineUserId);
-    const rawHtml = await HR104Adapter.getSalaryDetail(creds, id);
-    
+  static async getSalaryList(session: LoginClaims, year: string) {
+    return withSalaryAccess(session, creds => HR104Adapter.getSalaryList(creds, year));
+  }
+
+  static async getSalaryDetail(session: LoginClaims, id: string) {
+    const rawHtml = await withSalaryAccess(session, creds => HR104Adapter.getSalaryDetail(creds, id));
+
     if (!rawHtml) return { html: '', items: [] };
 
     const html = HR104Adapter.unescapeHTML(rawHtml);
@@ -220,11 +252,11 @@ export class HRService {
     return { html, items };
   }
 
-  static async getSalarySummary(lineUserId: string, year: string) {
-    const cacheKey = `summary:${lineUserId}:${year}`;
-    if (salaryCache.has(cacheKey)) return salaryCache.get(cacheKey);
+  static async getSalarySummary(session: LoginClaims, year: string) {
+    return withSalaryAccess(session, (creds, check) => this.buildSalarySummary(creds, year, check));
+  }
 
-    const creds = await AuthService.getUserCredentials(lineUserId);
+  private static async buildSalarySummary(creds: AuthParams, year: string, check: () => Promise<void>) {
     const list = await HR104Adapter.getSalaryList(creds, year);
     if (list.length === 0) return { tax: 0, income: 0, deduction: 0, real: 0 };
 
@@ -232,6 +264,7 @@ export class HRService {
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
     for (let i = 0; i < list.length; i += 5) {
+        await check();
         const chunk = list.slice(i, i + 5);
         const details = await Promise.all(chunk.map((item: any) => 
             HR104Adapter.getSalaryDetail(creds, item.SALARY_CLOSE_ID)
@@ -260,7 +293,6 @@ export class HRService {
         await sleep(200);
     }
 
-    salaryCache.set(cacheKey, summary);
     return summary;
   }
 
@@ -328,24 +360,17 @@ export class HRService {
   }
 
   static async getPersonalAttendance(lineUserId: string, year: string, month: string) {
-    try {
-        const creds = await AuthService.getUserCredentials(lineUserId);
-        const rows = await HR104Adapter.getEmployeeCalendarList(creds, year, month);
-        
-        return rows.map((r: any) => ({
-            date: r.QUERY_DATE,
-            dayType: r.CALENDAR_NAME, // 工作日, 休息日...
-            isWorkDay: r.IS_WORKDAY === '1',
-            punchText: r.CARD_DATA_DATE, // 上班08:45 / 下班17:45
-            holidayName: r.HOLIDAY_NAME,
-            exceptionName: r.CARD_DATA_NAME // 異常資訊，如：忘記刷卡
-        }));
-    } catch (e: any) {
-        if (e.response && e.response.status === 403) {
-            await this.handle403(lineUserId);
-        }
-        throw e;
-    }
+    const creds = await AuthService.getUserCredentials(lineUserId);
+    const rows = await HR104Adapter.getEmployeeCalendarList(creds, year, month);
+
+    return rows.map((r: any) => ({
+        date: r.QUERY_DATE,
+        dayType: r.CALENDAR_NAME, // 工作日, 休息日...
+        isWorkDay: r.IS_WORKDAY === '1',
+        punchText: r.CARD_DATA_DATE, // 上班08:45 / 下班17:45
+        holidayName: r.HOLIDAY_NAME,
+        exceptionName: r.CARD_DATA_NAME // 異常資訊，如：忘記刷卡
+    }));
   }
 
   static async checkMonthlyAttendance(lineUserId: string, year: string, month: string) {
@@ -389,7 +414,7 @@ export class HRService {
             if (headerText.includes('假勤名稱')) {
                 if (currentLeave) data.push(currentLeave);
                 currentLeave = {
-                    name: headerText.replace('假勤名稱', '').trim(),
+                    name: headerText.replace(/^假勤名稱\s*[:：]?/, '').trim(),
                     total: '',
                     used: '',
                     balance: '',
@@ -403,11 +428,9 @@ export class HRService {
             const value = $(tds[1]).text().trim();
             
             if (label.includes('可休')) {
-                currentLeave.total = value;
-                // Sometimes validity is in the same string, e.g. "112 小時 / 2026/12/31"
-                if (value.includes('/')) {
-                    currentLeave.expiry = value.split('/').pop()?.trim() || '';
-                }
+                const parts = value.match(/^(.*?)\s*\/\s*(\d{3,4}\/\d{1,2}\/\d{1,2})$/);
+                currentLeave.total = parts ? parts[1].trim() : value;
+                currentLeave.expiry = parts?.[2] || '';
             }
             else if (label.includes('已休')) currentLeave.used = value;
             else if (label.includes('剩餘')) currentLeave.balance = value;
@@ -419,7 +442,7 @@ export class HRService {
     return data;
   }
 
-  static async getAuditList(lineUserId: string) {
+  static async getAuditList(lineUserId: string, includeLeave = false) {
     const creds = await AuthService.getUserCredentials(lineUserId);
     const categories = await HR104Adapter.getApprovalCategories(creds);
     let allItems: any[] = [];
@@ -430,6 +453,24 @@ export class HRService {
         allItems = allItems.concat(list);
       }
     }
+    if (includeLeave) {
+      // Keep the dashboard and scheduled reminders list-only. Bound the extra
+      // requests on the review page, even when 104 stops responding.
+      const pending = allItems.filter(item => /請假單/.test(item._category) && item.EnWorksheetDataID);
+      const signal = AbortSignal.timeout(10000);
+      const worker = async () => {
+        while (pending.length && !signal.aborted) {
+          const item = pending.shift();
+          try {
+            const html = await HR104Adapter.getApprovalShowData(creds, item.EnWorksheetDataID, signal);
+            item.leave = parseApprovalLeave(html);
+          } catch {
+            item.leave = null;
+          }
+        }
+      };
+      await Promise.all([worker(), worker()]);
+    }
     return allItems;
   }
 
@@ -437,35 +478,83 @@ export class HRService {
     const creds = await AuthService.getUserCredentials(lineUserId);
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     let successCount = 0;
-    
+    let consecutiveNetFails = 0;
+    const itemMs: number[] = [];
+    const tBatch = Date.now();
+
+    logger.info({ msg: 'Approval batch started', total: approvalKeys.length, empId: creds.dbUser.empId });
     if (progressCallback) progressCallback({ type: 'start', total: approvalKeys.length });
 
     for (const [index, key] of approvalKeys.entries()) {
         // 代理操作：每筆前重新確認授權仍有效（撤銷後立即停止）。本人 canActAs 短路、零成本。
-        if (actorLineUserId && !(await DelegationService.canActAs(actorLineUserId, lineUserId))) {
+        if (actorLineUserId && !(await DelegationService.canActAs(actorLineUserId, lineUserId, 'audit'))) {
             if (progressCallback) progressCallback({ type: 'progress', index: index + 1, total: approvalKeys.length, key, status: 'error', error: '代理授權已撤銷，停止後續' });
             break;
         }
+        const tItem = Date.now();
         try {
             await HR104Adapter.approveWorkflow(creds, key);
+            const ms = Date.now() - tItem;
+            itemMs.push(ms);
             successCount++;
-            if (progressCallback) progressCallback({ type: 'progress', index: index + 1, total: approvalKeys.length, key, status: 'success' });
+            consecutiveNetFails = 0;
+            logger.info({ msg: 'Approval progress', index: index + 1, total: approvalKeys.length, ms, status: 'success' });
+            if (progressCallback) progressCallback({ type: 'progress', index: index + 1, total: approvalKeys.length, key, status: 'success', ms });
         } catch (e: any) {
-            if (progressCallback) progressCallback({ type: 'progress', index: index + 1, total: approvalKeys.length, key, status: 'error', error: e.message });
+            const ms = Date.now() - tItem;
+            itemMs.push(ms);
+            logger.warn({ msg: 'Approval progress', index: index + 1, total: approvalKeys.length, ms, status: 'error', code: e.code, error: e.message });
+            if (progressCallback) progressCallback({ type: 'progress', index: index + 1, total: approvalKeys.length, key, status: 'error', error: e.message, ms });
+
+            // 熔斷：連續多筆都是「網路層」失敗，代表 104 當下整個不通，
+            // 硬跑完剩下的只是白等（每筆都要耗掉逾時×重試）並持續捶對方。
+            // 業務錯誤（例如單據已被簽核）不計入——那是個別單據的問題，不該中斷整批。
+            if (NETWORK_ERROR_CODES.includes(e.code)) {
+                consecutiveNetFails++;
+                if (consecutiveNetFails >= MAX_CONSECUTIVE_NET_FAILS) {
+                    logger.warn({ msg: 'Batch approval aborted: 104 unreachable', done: index + 1, total: approvalKeys.length });
+                    if (progressCallback)
+                        progressCallback({ type: 'progress', index: index + 1, total: approvalKeys.length, key, status: 'error',
+                            error: `連續 ${consecutiveNetFails} 筆無法連線，已中止剩餘 ${approvalKeys.length - index - 1} 筆，請稍後再試` });
+                    break;
+                }
+            } else {
+                consecutiveNetFails = 0;
+            }
         }
-        if (index !== approvalKeys.length - 1) await sleep(500);
+        if (index !== approvalKeys.length - 1) await sleep(ITEM_DELAY_MS);
     }
 
     if (successCount > 0) {
         await this.logUsage(creds.dbUser.id, 'AUDIT', successCount, `Keys: ${approvalKeys.length}`, actorLineUserId);
     }
 
-    if (progressCallback) progressCallback({ type: 'done', successCount });
+    // 整批統計：把「104 到底花了多久」跟「我們自己 sleep 掉多久」分開，
+    // 否則看到總時間只會知道慢，看不出慢在對方還是慢在自己。
+    const totalMs = Date.now() - tBatch;
+    const apiMs = itemMs.reduce((a, b) => a + b, 0);
+    const sleepMs = Math.max(0, itemMs.length - 1) * ITEM_DELAY_MS;
+    logger.info({
+        msg: 'Approval batch finished',
+        total: approvalKeys.length,
+        processed: itemMs.length,
+        success: successCount,
+        failed: itemMs.length - successCount,
+        totalMs,
+        apiMs,
+        sleepMs,
+        avgItemMs: itemMs.length ? Math.round(apiMs / itemMs.length) : 0,
+        maxItemMs: itemMs.length ? Math.max(...itemMs) : 0,
+        minItemMs: itemMs.length ? Math.min(...itemMs) : 0,
+    });
+
+    if (progressCallback) progressCallback({ type: 'done', successCount, totalMs, apiMs, sleepMs });
   }
 
   static async getUsagesStats() {
     // 1. Get User Counts (Bound Users)
     const userGroups = await prisma.userBinding.groupBy({
+        where: { encryptedToken: { not: '' } },
         by: ['companyId', 'internalCompanyId'],
         _count: { id: true }
     });
@@ -522,7 +611,7 @@ export class HRService {
     return Object.values(companyStats);
   }
 
-  private static async logUsage(userId: number, action: 'CHECK_IN' | 'AUDIT', count: number, details?: string, actorLineUserId?: string) {
+  private static async logUsage(userId: number, action: 'CHECK_IN' | 'AUDIT' | 'SCHEDULE' | 'SCHEDULE_TRIGGER', count: number, details?: string, actorLineUserId?: string) {
     try {
         // 解析實際操作者 id（代理時=操作者，本人時=該帳號本人）。未提供則為 null。
         let actorUserId: number | null = null;

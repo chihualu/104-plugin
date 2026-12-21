@@ -1,10 +1,10 @@
 # Stage 1: Build
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 
 # Install dependencies and set timezone
-RUN apk add --no-cache tzdata
+RUN apk add --no-cache tzdata openssl
 ENV TZ=Asia/Taipei
 
 # Install dependencies
@@ -16,12 +16,24 @@ RUN npm ci
 # Copy source
 COPY . .
 
+# 前端的 VITE_* 是 build 時寫死進 bundle 的，.env 不會進映像（見 .dockerignore），
+# 改由 docker-compose.yml 的 build.args 傳入。
+# VITE_LIFF_ID 缺了前端會靜默進 Mock 模式（所有人共用 U_MOCK_USER_FOR_DEV 身分），
+# 所以這裡直接讓 build 失敗，而不是產出一個看起來正常的映像。
+ARG VITE_LIFF_ID
+ARG VITE_LINE_BOT_ID
+ENV VITE_LIFF_ID=$VITE_LIFF_ID \
+    VITE_LINE_BOT_ID=$VITE_LINE_BOT_ID
+RUN if [ -z "$VITE_LIFF_ID" ] || [ "$VITE_LIFF_ID" = "YOUR_LIFF_ID" ]; then \
+      echo "ERROR: VITE_LIFF_ID 未設定，前端會進 Mock 模式。請在 .env 設定後再 build。" >&2; exit 1; \
+    fi
+
 # Generate Prisma Client & Build Frontend
 RUN npx prisma generate
 RUN npm run build
 
 # Stage 2: Runtime
-FROM node:20-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 
@@ -29,9 +41,15 @@ WORKDIR /app
 RUN apk add --no-cache tzdata openssl
 ENV TZ=Asia/Taipei
 
+# 一定要設：logger.ts 在非 production 下會用 pino-pretty 當 transport，
+# 而 pino-pretty 是 devDependency，下面的 `npm ci --omit=dev` 不會裝它
+# → 沒設這行的話容器一啟動就 crash（unable to determine transport target）。
+# 只能設在 runtime stage：builder stage 的 npm ci 需要 devDependencies 才能跑 vite build。
+ENV NODE_ENV=production
+
 # Install production dependencies only
 COPY package.json package-lock.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 # Generate Prisma Client (AGAIN, for runtime environment)
 COPY prisma ./prisma/
@@ -40,16 +58,10 @@ RUN npx prisma generate
 # Copy source code and config from builder
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/src ./src
-COPY --from=builder /app/config ./config
+COPY scripts/rotate-secrets.ts ./scripts/rotate-secrets.ts
 COPY --from=builder /app/prisma ./prisma
-# We don't need to copy .prisma anymore as we generated it above
-# COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
-
-# Install tsx for running server
-RUN npm install -g tsx
-
-# Expose port
+# Runtime uses Node directly. Remove the bundled npm toolchain.
+RUN rm -rf /usr/local/lib/node_modules/npm && rm -f /usr/local/bin/npm /usr/local/bin/npx
+USER node
 EXPOSE 3000
-
-# Start command
-CMD ["npm", "run", "start"]
+CMD ["node", "--import", "tsx", "src/server/index.ts"]

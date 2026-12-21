@@ -1,9 +1,12 @@
-import { useEffect, useState, Suspense, lazy } from 'react';
+import InboxPage from './pages/InboxPage';
+import { bindingNavigation, type BindingMode, type AppState } from './bindingNavigation';
+import { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import liff from '@line/liff';
 import axios from 'axios';
+import { Dialog } from 'antd-mobile';
 import { ApiResponse } from '../shared/types';
 import FullScreenLoading from './components/FullScreenLoading';
-import { setToken, clearToken, getLineUid, setLineUid, clearLineUid } from './auth';
+import { markSession, pauseLogin, loginPaused, hasSession, getLineUid, setLineUid, clearLineUid } from './auth';
 
 // Lazy load pages
 const InitPage = lazy(() => import('./pages/InitPage'));
@@ -19,11 +22,27 @@ const TeamAttendancePage = lazy(() => import('./pages/TeamAttendancePage'));
 const SchedulePage = lazy(() => import('./pages/SchedulePage'));
 const DelegatePage = lazy(() => import('./pages/DelegatePage'));
 
-type AppState = 'INIT' | 'BINDING' | 'DASHBOARD' | 'CHECK_IN' | 'CHECK_IN_NOW' | 'AUDIT' | 'SETTINGS' | 'USAGES' | 'SALARY' | 'TEAM_ATTENDANCE' | 'SCHEDULE' | 'DELEGATE';
-
 export const App = () => {
   const [state, setState] = useState<AppState>('INIT');
   const [lineUserId, setLineUserId] = useState<string>('');
+  const [updateReady, setUpdateReady] = useState(false);
+  useEffect(() => {
+    const script = document.querySelector<HTMLScriptElement>('script[type=module][src]');
+    if (!script || import.meta.env.DEV) return;
+    const checkVersion = async () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      try {
+        const response = await fetch('/', { cache: 'no-store' });
+        if (!response.ok) return;
+        const html = await response.text();
+        const next = new DOMParser().parseFromString(html, 'text/html').querySelector('script[type=module][src]');
+        if (next && next.getAttribute('src') !== script.getAttribute('src')) setUpdateReady(true);
+      } catch { /* Offline. Check on the next foreground event. */ }
+    };
+    document.addEventListener('visibilitychange', checkVersion);
+    return () => document.removeEventListener('visibilitychange', checkVersion);
+  }, []);
+  const [admin, setAdmin] = useState(false);
   const [empId, setEmpId] = useState<string>('');
   const [debugMsg, setDebugMsg] = useState<string>('Initializing...');
   // 代理模式：非 null 時，功能頁以此對象身分操作（薪資 / 個人設定除外）。
@@ -31,6 +50,22 @@ export const App = () => {
   const [actingAs, setActingAs] = useState<{ lineUserId: string; empId: string } | null>(null);
 
   const effectiveLineUserId = actingAs ? actingAs.lineUserId : lineUserId;
+  const bindingRequest = useRef(0);
+
+  // Never turn a revoked cookie into an automatic new LINE login.
+  const endSession = (cachedRejected = false) => {
+    bindingRequest.current++;
+    Dialog.clear();
+    pauseLogin(cachedRejected);
+    clearLineUid();
+    setActingAs(null);
+    setAdmin(false);
+    setEmpId('');
+    setLineUserId('');
+    setState('INIT');
+    setDebugMsg('已登出，請重新登入以繼續使用');
+    window.history.replaceState({ page: 'INIT' }, '', '/');
+  };
 
   // Global API Error Handling (403 -> Binding)
   useEffect(() => {
@@ -38,14 +73,10 @@ export const App = () => {
       response => response,
       error => {
         const status = error.response && error.response.status;
-        if (status === 401) {
-          // Token missing/expired/invalid: drop it, exit proxy mode, send user back to bind.
-          console.warn('401 detected, clearing token and redirecting to binding');
-          clearToken();
-          setActingAs(null);
-          setState('BINDING');
-          window.history.replaceState({ page: 'BINDING' }, '', '#binding');
-        } else if (status === 403) {
+        if (error.config?.url?.startsWith('/api/check-binding')) return Promise.reject(error);
+        if (status === 401 && !error.config?.url?.startsWith('/api/bind')) {
+          endSession();
+        } else if (status === 403 && error.response?.data?.message?.includes('綁定已失效')) {
           console.warn('403 detected, redirecting to binding page');
           setActingAs(null);
           setState('BINDING');
@@ -60,7 +91,7 @@ export const App = () => {
   // Handle Browser Back / Swipe Gestures
   useEffect(() => {
     const handlePopState = (event: PopStateEvent) => {
-      if (event.state && event.state.page) {
+      if (hasSession() && event.state && event.state.page) {
         setState(event.state.page);
       }
     };
@@ -68,12 +99,29 @@ export const App = () => {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === 'ehr_session' && event.newValue === 'signed_out') endSession();
+    };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, []);
+
+  // A visible idle tab must also notice a remote revocation without loading HR data.
+  useEffect(() => {
+    if (!lineUserId || state === 'INIT' || state === 'BINDING') return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void axios.get('/api/sessions/status', { timeout: 10000 }).catch(() => {});
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [lineUserId, state]);
+
   // Handle Re-entering the app (Foreground)
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && lineUserId) {
+      if (document.visibilityState === 'visible' && lineUserId && hasSession()) {
         console.log('App back to foreground, re-checking status...');
-        checkBinding(lineUserId);
+        void checkBinding(lineUserId, 'resume');
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -82,51 +130,59 @@ export const App = () => {
 
   const navigate = (page: AppState) => {
     setState(page);
-    window.history.pushState({ page }, '', `#${page.toLowerCase()}`);
+    window.history.pushState({ page }, '', '/#' + page.toLowerCase());
   };
 
   const back = () => {
+    if (window.history.state?.direct) {
+      window.history.replaceState({ page: 'DASHBOARD' }, '', '/#dashboard');
+      setState('DASHBOARD');
+      return;
+    }
     window.history.back();
   };
 
   useEffect(() => {
+    let cancelled = false;
     const initLiff = async () => {
       try {
+        if (loginPaused()) { endSession(); return; }
         const liffId = import.meta.env.VITE_LIFF_ID;
         setDebugMsg(`LIFF ID: ${liffId?.substring(0, 5)}...`);
         
         if (!liffId || liffId === 'YOUR_LIFF_ID') {
-          setDebugMsg('Using Mock Mode');
-          const mockUserId = 'U_MOCK_USER_FOR_DEV';
-          setLineUserId(mockUserId);
-          checkBinding(mockUserId);
+          setDebugMsg('請設定 LINE LIFF ID');
           return;
         }
 
+        const taskId = new URLSearchParams(location.search).get('task');
+        if (taskId && /^\d+$/.test(taskId)) sessionStorage.setItem('openTask', taskId);
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.register('/sw.js').catch(() => setDebugMsg('裝置無法啟用推播'));
+        }
         await liff.init({ liffId });
+        if (cancelled || loginPaused()) return;
 
-        // PWA/standalone：LIFF 的 access token 在 app 關閉後即失效，會逼每次重做 LINE 登入。
-        // 若本機已記住 lineUserId，直接用它走 check-binding（公開端點、會回新的 7 天 token），
-        // 完全略過 liff.login()。只有從沒登入過（無快取）時才走 LINE 登入。
         const cachedUid = getLineUid();
-        if (cachedUid) {
-          setLineUserId(cachedUid);
-          checkBinding(cachedUid);
+        const profile = liff.isLoggedIn() ? await liff.getProfile() : null;
+        if (cancelled || loginPaused()) return;
+        if (cachedUid && hasSession() && (profile ? profile.userId === cachedUid : !liff.isInClient())) {
+          await checkBinding(cachedUid, 'cached');
+          if (!cancelled && !loginPaused()) setLineUserId(cachedUid);
           return;
         }
-
         if (!liff.isLoggedIn()) {
+          if (window.location.hash) sessionStorage.setItem('resumePage', window.location.hash);
           liff.login();
           return;
         }
 
-        const profile = await liff.getProfile();
-        const userId = profile.userId;
+        const userId = profile?.userId;
 
         if (userId) {
-            setLineUserId(userId);
             setLineUid(userId); // 記住，下次開啟免 LINE 登入
-            checkBinding(userId);
+            await checkBinding(userId);
+            if (!cancelled && !loginPaused()) setLineUserId(userId);
         }
 
       } catch (error: any) {
@@ -135,53 +191,61 @@ export const App = () => {
       }
     };
     initLiff();
+    return () => { cancelled = true; };
   }, []);
 
-  const checkBinding = async (uid: string) => {
+  const checkBinding = async (uid: string, mode: BindingMode = 'login') => {
+    const request = ++bindingRequest.current;
     try {
-      const res = await axios.get<ApiResponse>(`/api/check-binding?lineUserId=${uid}`);
-      if (res.data.success && res.data.data.isBound) {
+      const res = await axios.get<ApiResponse>(`/api/check-binding?lineUserId=${uid}`, {
+        headers: mode !== 'login' ? {} : { 'X-Line-Access': liff.getAccessToken() || '' }
+      });
+      if (request !== bindingRequest.current) return;
+      const bound = !!(res.data.success && res.data.data.isBound);
+      if (bound) {
+        setAdmin(!!res.data.data.admin);
         setEmpId(res.data.data.empId);
-        setToken(res.data.data.token);
-        
-        // Deep Linking Logic: Check if URL has a hash matching a page state
-        const initialHash = window.location.hash.substring(1).toUpperCase();
-        const validStates: AppState[] = ['CHECK_IN', 'CHECK_IN_NOW', 'AUDIT', 'SETTINGS', 'SALARY', 'TEAM_ATTENDANCE', 'SCHEDULE'];
-        
-        if (validStates.includes(initialHash as any)) {
-            setState(initialHash as AppState);
-            window.history.replaceState({ page: initialHash }, '', `#${initialHash.toLowerCase()}`);
-        } else {
-            setState('DASHBOARD');
-            window.history.replaceState({ page: 'DASHBOARD' }, '', '#dashboard');
-        }
+        markSession();
       } else {
-        setState('BINDING');
-        window.history.replaceState({ page: 'BINDING' }, '', '#binding');
+        setActingAs(null);
       }
+      const page = bindingNavigation(mode, bound);
+      if (page) setState(page);
     } catch (err: any) {
-      console.error(err);
-      setState('BINDING'); 
-      window.history.replaceState({ page: 'BINDING' }, '', '#binding');
+      if (request !== bindingRequest.current) return;
+      if (mode !== 'login' && [401, 403].includes(err.response?.status)) {
+        endSession(mode === 'cached' && err.response.status === 401);
+        return;
+      }
+      if (mode === 'resume') return;
+      if (mode === 'cached') throw err;
+      setState('INIT');
+      setDebugMsg('LINE 驗證失敗，請重新整理或重新登入');
     }
   };
 
   return (
     <Suspense fallback={<FullScreenLoading text='載入頁面中...' />}>
+      {updateReady && <button type="button" style={{ width: '100%', padding: 12, background: '#6f4e37', color: 'white' }}
+        onClick={() => location.reload()}>新版已就緒，點此重新載入</button>}
       {actingAs && (
         <div style={{ position: 'sticky', top: 0, zIndex: 1000, background: '#E67E22', color: '#fff', padding: '6px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, fontWeight: 'bold' }}>
-          <span>⚠️ 代理中：{actingAs.empId}（薪資/設定仍為本人）</span>
+          <span>⚠️ 代理中：{actingAs.empId}（薪資/設定/通知仍為本人）</span>
           <button type="button" onClick={() => setActingAs(null)} style={{ color: '#fff', textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', padding: 0 }}>退出</button>
         </div>
       )}
       {state === 'INIT' && <InitPage debugMsg={debugMsg} />}
       
       {state === 'BINDING' && (
-        <BindingPage lineUserId={lineUserId} onSuccess={() => checkBinding(lineUserId)} />
+        <BindingPage lineUserId={lineUserId} onSuccess={() => checkBinding(lineUserId, 'cached')
+          .catch(() => {
+            setState('INIT');
+            setDebugMsg('讀取綁定失敗，請重新整理');
+          })} />
       )}
 
       {state === 'DASHBOARD' && (
-        <DashboardPage
+        <DashboardPage admin={admin}
           empId={empId}
           lineUserId={effectiveLineUserId}
           onNavigate={(page) => navigate(page)}
@@ -212,17 +276,21 @@ export const App = () => {
         <SchedulePage lineUserId={effectiveLineUserId} onBack={back} />
       )}
 
+      {state === 'INBOX' && <InboxPage onBack={back} />}
       {state === 'SETTINGS' && (
         <SettingsPage 
           lineUserId={lineUserId}
           empId={empId} 
           onBack={back} 
+          onLogoutAll={endSession}
           onLogout={() => {
-            clearToken();
-            clearLineUid(); // 完整登出：清掉快取，下次開啟回到 LINE 登入
-            setActingAs(null);
-            setState('BINDING');
-            window.history.replaceState({ page: 'BINDING' }, '', '#binding');
+            endSession();
+            if (liff.isLoggedIn() && !liff.isInClient()) liff.logout();
+            if ('serviceWorker' in navigator) {
+              navigator.serviceWorker.getRegistration().then(reg => reg?.pushManager?.getSubscription())
+                .then(subscription => subscription?.unsubscribe()).catch(() => {});
+            }
+            localStorage.removeItem('pushDevice');
           }}
         />
       )}
