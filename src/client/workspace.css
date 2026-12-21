@@ -116,20 +116,15 @@
 .quota small { width: 100%; }
 .bookings { padding-bottom: calc(50px + env(safe-area-inset-bottom)); }
 .bookings .adm-tabs { max-width: 680px; margin: auto; --active-line-height: 3px; }
-.bookings .adm-tabs-content > .adm-list { --align-items: center; border-radius: 16px; overflow: hidden; }
-.booking-time strong { font-size: 17px; font-variant-numeric: tabular-nums; }
-.booking-time span { display: block; font-size: 13px; color: #77695e; margin-top: 3px; }
 
 .day-date span { font-size: 12px; padding: 1px 7px; border-radius: 8px; background: #ffffff24; }
 .desk .identity { background: #fff; padding-inline: 12px; }
-.desk .fold-body .adm-list-item, .bookings .adm-list-item { background-color: #fff; }
+.desk .fold-body .adm-list-item { background-color: #fff; }
 .desk .fold-body .adm-list-item-extra { color: var(--color-text); }
 .desk .fold-body .adm-list-item-content-main { font-size: 14px; }
 .desk .fold-body .adm-list-item { padding-left: 0; }
 .desk .fold-body .adm-list-item-content { padding-right: 0; }
 .desk .fold-body select { font-size: 16px; }
-.booking-tools { display: flex; justify-content: flex-end; padding-bottom: 8px; }
-.bookings .adm-list-item-extra button { min-height: 40px; min-width: 56px; }
 @media(max-width: 355px) {
   .day-scene { background-position: 74% center; padding-inline: 14px; }
   .day-counts { font-size: 12px; }

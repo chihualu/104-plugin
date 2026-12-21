@@ -3,7 +3,7 @@ import { Button, NavBar, Popup } from 'antd-mobile';
 import { ArrowDownLeft, ArrowUpRight, CalendarClock } from 'lucide-react';
 import './bookingDetail.css';
 
-const states: Record<string, [string,string,string]> = {
+export const states: Record<string, [string,string,string]> = {
   PENDING: ['待執行','waiting','等待排程觸發。'],
   RUNNING: ['執行中','waiting','尚未收到最終結果。'],
   COMPLETED: ['已執行','done','已完成執行，沒有其他回覆。'],
@@ -13,7 +13,7 @@ const states: Record<string, [string,string,string]> = {
   CANCELLED: ['已取消','closed','這筆預約已取消。'],
 };
 
-interface Booking {
+export interface Booking {
   id: number;
   kind?: string | null;
   status: string;

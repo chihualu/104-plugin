@@ -1,7 +1,10 @@
 import BookingDetail from '../components/BookingDetail';
 import { useState, useEffect, useRef } from 'react';
-import { NavBar, Tabs, Calendar, List, Button, Switch, Input, Toast, Tag, AutoCenter, InfiniteScroll, Dialog } from 'antd-mobile';
-import { AddOutline, UnorderedListOutline, ClockCircleOutline, DeleteOutline } from 'antd-mobile-icons';
+import { NavBar, Tabs, Calendar, Button, Switch, Toast, Skeleton, InfiniteScroll, Dialog } from 'antd-mobile';
+import { ArrowDownLeft, ArrowUpRight, CalendarClock, Trash2, X } from 'lucide-react';
+import BookingList, { taipeiTime } from '../components/BookingList';
+import type { Booking } from '../components/BookingDetail';
+import './schedule.css';
 import axios from 'axios';
 import LocationPicker from '../components/LocationPicker';
 import dayjs from 'dayjs';
@@ -33,6 +36,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
   const [pendingCursor, setPendingCursor] = useState<number | undefined>(undefined);
   const pendingRequest = useRef<AbortController | null>(null);
 
+  const [historyState,setHistoryState] = useState<'loading'|'ready'|'error'>('loading');
   const [historyTasks, setHistoryTasks] = useState<any[]>([]);
   const [defaultLoc, setDefaultLoc] = useState<any>(null);
   const [isUnconfiguredFallback, setIsUnconfiguredFallback] = useState(false);
@@ -99,6 +103,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
     } else if (activeTab === 'history') {
         const request = new AbortController();
         historyRequest.current = request;
+        setHistoryState('loading');
         setHistoryTasks([]);
         setHistoryCursor(undefined);
         void loadHistoryPage(request.signal);
@@ -183,11 +188,12 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
           if (!res.data.success) throw new Error('載入歷史紀錄失敗');
           const { tasks, nextCursor } = res.data.data;
           setHistoryTasks(prev => cursor === undefined ? tasks : [...prev, ...tasks]);
+          setHistoryState('ready');
           setHistoryCursor(nextCursor);
       } catch (e) {
           if (signal.aborted) return;
           if (cursor !== undefined) throw e;
-          Toast.show('載入歷史紀錄失敗');
+          setHistoryState('error');
       }
   };
 
@@ -219,15 +225,15 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
         if (!ok) return;
     }
     
-    // Validate ranges
+    if (ranges.some(r => r.enabled && (!r.start || !r.end))) return Toast.show('請填寫完整時段');
     if (checkInEnabled && checkInStart >= checkInEnd) return Toast.show('上班開始時間必須早於結束時間');
     if (checkOutEnabled && checkOutStart >= checkOutEnd) return Toast.show('下班開始時間必須早於結束時間');
 
     const dates = [...selectedDates].sort();
-    const ranges = [checkInEnabled && checkInStart + '–' + checkInEnd, checkOutEnabled && checkOutStart + '–' + checkOutEnd].filter(Boolean);
+    const chosen = ranges.filter(r => r.enabled).map(r => r.label + ' ' + r.start + '–' + r.end);
     const confirmed = await Dialog.confirm({
-      title: '確認建立 ' + dates.length * ranges.length + ' 筆預約',
-      content: <div style={{ maxHeight: '45vh', overflowY: 'auto' }}>{ranges.join('、')}（台北時間）
+      title: '確認建立 ' + dates.length * chosen.length + ' 筆預約',
+      content: <div style={{ maxHeight: '45vh', overflowY: 'auto' }}>{chosen.join('、')}（台北時間）
         {dates.map(date => <div key={date}>{date}</div>)}</div>,
     });
     if (!confirmed) return;
@@ -269,7 +275,9 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
     }
   };
 
-  const handleCancel = async (taskId: number) => {
+  const handleCancel = async (task: Booking) => {
+      const taskId = task.id;
+      if (!await Dialog.confirm({ title:'取消這筆預約？', content:taipeiTime(task.scheduledAt) + '（台北時間）', confirmText:'確認取消', cancelText:'保留預約' })) return;
       try {
           await axios.post('/api/schedule/cancel', { lineUserId, taskId });
           Toast.show('已取消');
@@ -279,7 +287,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
 
   const handleCancelAll = async () => {
       const result = await Dialog.confirm({
-          content: '確定要取消所有待執行的預約任務嗎？',
+          title: '取消全部待執行預約？', content: '包含尚未載入的預約。執行中的任務仍會完成。', confirmText: '全部取消', cancelText: '保留預約',
       });
       if (result) {
           try {
@@ -292,7 +300,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
 
   const classify = async (task: any, kind: string) => {
     const label = kind === 'CHECK_IN' ? '上班' : '下班';
-    if (!await Dialog.confirm({ content: '將 ' + dayjs(task.scheduledAt).format('MM/DD HH:mm') + ' 標為' + label + '卡？只更新類型，時間不變。' })) return;
+    if (!await Dialog.confirm({ content: '將 ' + taipeiTime(task.scheduledAt).slice(5,16) + ' 標為' + label + '卡？只更新類型，時間不變。' })) return;
     try {
       await axios.post('/api/schedule/classify', { id: task.id, kind });
       setSelectedTask({ ...task, kind });
@@ -304,33 +312,21 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
       setSelectedTask(task);
   };
 
-  const renderStatus = (status: string) => {
-      let color = 'default';
-      let text = status;
-      switch(status) {
-          case 'UNKNOWN': color = 'warning'; text = '結果不明'; break;
-          case 'RUNNING': color = 'primary'; text = '執行中'; break;
-          case 'PENDING': color = 'primary'; text = '等待中'; break;
-          case 'COMPLETED': color = 'success'; text = '已執行'; break;
-          case 'FAILED': color = 'danger'; text = '失敗'; break;
-          case 'EXPIRED': color = 'default'; text = '過期'; break;
-          case 'CANCELLED': color = 'default'; text = '已取消'; break;
-      }
-      return (
-        <div style={{ width: 60, textAlign: 'center' }}>
-            <Tag color={color}>{text}</Tag>
-        </div>
-      );
-  };
+  const ranges = [
+    {label:'上班',enabled:checkInEnabled,toggle:setCheckInEnabled,start:checkInStart,end:checkInEnd,setStart:setCheckInStart,setEnd:setCheckInEnd,Icon:ArrowDownLeft},
+    {label:'下班',enabled:checkOutEnabled,toggle:setCheckOutEnabled,start:checkOutStart,end:checkOutEnd,setStart:setCheckOutStart,setEnd:setCheckOutEnd,Icon:ArrowUpRight}
+  ];
+  const total = selectedDates.length * ranges.filter(r => r.enabled).length;
 
   return (
     <div className="ehr-page bookings">
       <NavBar onBack={onBack}>預約打卡</NavBar>
       
       <Tabs activeKey={activeTab} onChange={setActiveTab}>
-        <Tabs.Tab title='新增預約' key='add' {...({ icon: <AddOutline /> } as any)}>
-            <div style={{ padding: 12 }}>
-                <List header='1. 選擇日期 (可多選)'>
+        <Tabs.Tab title="新增預約" key="add">
+            <div className="desk booking-form">
+                <h2>選擇日期 <small>可多選 · 已選 {selectedDates.length} 天</small></h2>
+                <section className="paper booking-calendar">
                     <Calendar
                         selectionMode='single'
                         value={null}
@@ -356,7 +352,7 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
                             return (
                                 <div style={{ 
                                     borderRadius: '50%',
-                                    boxShadow: calendarReady && marker ? 'inset 0 -4px ' + marker : undefined,
+                                    position: 'relative',
                                     background: isSelected ? 'var(--adm-color-primary)' : 'transparent',
                                     color: textColor,
                                     width: '32px', height: '32px', 
@@ -366,126 +362,84 @@ export default function SchedulePage({ lineUserId, onBack }: Props) {
                                     border: isException && !isSelected ? '1px solid #FA8C16' : 'none'
                                 }}>
                                     {date.getDate()}
+                                    {calendarReady && marker && <i className="schedule-mark" style={{background:marker}}/>}
                                 </div>
                             );
                         }}
                     />
-                    {calendarReady && missingDays.length > 0 && <details style={{ padding: '8px 16px' }}>
-                      <summary>本月尚未預約的工作日（{missingDays.length} 天）</summary>
+                    <div className="calendar-key">
+                      <span>1 筆</span><span>2 筆以上</span><span>已完成</span><span>需核對</span>
+                    </div>
+                    {calendarReady && missingDays.length > 0 && <details className="missing-days">
+                      <summary>本月尚未預約的工作日 · {missingDays.length} 天</summary>
                       <p>{missingDays.map(day => day.date.slice(5)).join('、')}</p>
                     </details>}
-                    <div style={{ padding: '8px 16px', color: 'var(--color-text-secondary)' }}>已選 {selectedDates.length} 天 · 橘線 1 筆 · 綠線 2 筆以上 · 藍線已完成 · 紅線需核對</div>
-                </List>
-
-                <List header='2. 設定時間範圍'>
-                    <List.Item extra={<Switch checked={checkInEnabled} onChange={setCheckInEnabled} />}>
-                        上班卡
-                    </List.Item>
-                    {checkInEnabled && (
-                        <List.Item>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <Input type='time' value={checkInStart} onChange={setCheckInStart} style={{textAlign:'center'}} />
-                                <span>~</span>
-                                <Input type='time' value={checkInEnd} onChange={setCheckInEnd} style={{textAlign:'center'}} />
-                            </div>
-                        </List.Item>
-                    )}
-                    
-                    <List.Item extra={<Switch checked={checkOutEnabled} onChange={setCheckOutEnabled} />}>
-                        下班卡
-                    </List.Item>
-                    {checkOutEnabled && (
-                        <List.Item>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <Input type='time' value={checkOutStart} onChange={setCheckOutStart} style={{textAlign:'center'}} />
-                                <span>~</span>
-                                <Input type='time' value={checkOutEnd} onChange={setCheckOutEnd} style={{textAlign:'center'}} />
-                            </div>
-                        </List.Item>
-                    )}
-                </List>
-
-                <List header='3. 設定地點 (GPS)'>
-                    <div style={{ padding: 12, background: 'var(--color-background)' }}>
-                        {location && (
-                            <LocationPicker
-                                value={location}
-                                defaultValue={defaultLoc}
-                                onChange={setLocation}
-                                onUserPick={() => setIsUnconfiguredFallback(false)}
-                            />
-                        )}
-                        {!location && <AutoCenter>載入地圖中…</AutoCenter>}
-                    </div>
-                </List>
-
-                <section className="preview">
-                    <strong>預約摘要 · {selectedDates.length} 天</strong>
-                    {checkInEnabled && <span>上班　{checkInStart} – {checkInEnd}</span>}
-                    {checkOutEnabled && <span>下班　{checkOutStart} – {checkOutEnd}</span>}
-                    <details><summary>查看日期（台北時間）</summary>{[...selectedDates].sort().join('、') || '請先選日期'}</details>
                 </section>
-                <div className="submit-bar">
-                    <Button block color='primary' size='large' onClick={() => { handleSubmit(); }} loading={loading}>
-                        送出預約 ({selectedDates.length * ((checkInEnabled?1:0) + (checkOutEnabled?1:0))} 筆)
-                    </Button>
+                {selectedDates.length > 0 && <div className="date-chips">
+                  {[...selectedDates].sort().map(day => <button key={day} aria-label={'移除 ' + day}
+                    onClick={() => setSelectedDates(prev => prev.filter(d => d !== day))}>
+                    {day.slice(5).replace('-', '/')} <X size={13}/></button>)}
+                  <button onClick={() => setSelectedDates([])}>清除日期</button>
+                </div>}
+
+                <h2>打卡時段 <small>台北時間 · 每個時段隨機打卡一次</small></h2>
+                <section className="paper booking-ranges">
+                  {ranges.map(({label,enabled,toggle,start,end,setStart,setEnd,Icon}) =>
+                    <div key={label}>
+                      <header><Icon size={18}/><strong>{label}</strong>
+                        <Switch checked={enabled} onChange={toggle} aria-label={label}/>
+                      </header>
+                      {enabled && <div className="booking-hours">
+                        <input type="time" aria-label={label+'開始'} value={start} onChange={e => setStart(e.target.value)}/>
+                        <span>至</span>
+                        <input type="time" aria-label={label+'結束'} value={end} onChange={e => setEnd(e.target.value)}/>
+                      </div>}
+                    </div>)}
+                </section>
+
+                <h2>打卡位置</h2>
+                <section className="paper booking-location">
+                  {location ? <LocationPicker value={location} defaultValue={defaultLoc}
+                      onChange={setLocation} onUserPick={() => setIsUnconfiguredFallback(false)} />
+                    : <div className="empty">載入地圖中…</div>}
+                </section>
+                <div className="submit-bar booking-submit">
+                  <div aria-live="polite"><strong>已選 {selectedDates.length} 天</strong>
+                    <small>{ranges.filter(r => r.enabled).map(r => r.label).join('、') || '請選打卡時段'}</small>
+                  </div>
+                  <Button color="primary" onClick={() => { void handleSubmit(); }} loading={loading} disabled={!total || !location}>
+                    確認預約 · {total} 筆
+                  </Button>
                 </div>
             </div>
         </Tabs.Tab>
-
-        <Tabs.Tab title='待執行' key='pending' {...({ icon: <ClockCircleOutline /> } as any)}>
-            {pendingTasks.length > 0 && (
-                 <div className="booking-tools">
-                    <Button color='danger' fill='none' size='small' onClick={handleCancelAll} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
-                        <DeleteOutline /> 取消全部待執行預約
-                    </Button>
-                 </div>
-            )}
-            <List>
-                {pendingTasks.map(task => (
-                    <List.Item
-                        key={task.id}
-                        onClick={() => showHistoryDetail(task)}
-                        extra={
-                            <Button disabled={task.status === 'RUNNING'} size='mini' color='danger' fill='outline' onClick={event => { event.stopPropagation(); void handleCancel(task.id); }}>
-                                {task.status === 'RUNNING' ? '執行中' : '取消'}
-                            </Button>
-                        }
-                    >
-                        <div className="booking-time">
-                            <strong>{dayjs(task.scheduledAt).format('MM/DD　HH:mm:ss')}</strong>
-                            <span>
-                                {task.lat.toFixed(4)}, {task.lng.toFixed(4)}
-                            </span>
-                        </div>
-                    </List.Item>
-                ))}
-                {pendingState === 'error' && <Button block onClick={() => setRefresh(value => value + 1)}>載入失敗，點此重試</Button>}
-                {pendingState === 'loading' && <AutoCenter>讀取中…</AutoCenter>}
-                {pendingState === 'ready' && pendingTasks.length === 0 && !pendingHasMore && <AutoCenter style={{ padding: 20, color: 'var(--color-text-tertiary)' }}>無待執行預約</AutoCenter>}
-            </List>
+        <Tabs.Tab title="待執行" key="pending">
+          <div className="desk booking-feed">
+            {pendingTasks.length > 0 && <div className="booking-toolbar">
+              <small>已載入 {pendingTasks.length} 筆 · 台北時間</small>
+              <button onClick={handleCancelAll} disabled={!pendingTasks.some(t => t.status === 'PENDING')}>
+                <Trash2 size={15}/> 取消全部
+              </button>
+            </div>}
+            <BookingList tasks={pendingTasks} open={showHistoryDetail} cancel={handleCancel}/>
+            {pendingState === 'error' && <Button block onClick={() => setRefresh(value => value + 1)}>載入失敗，點此重試</Button>}
+            {pendingState === 'loading' && <Skeleton.Paragraph animated lineCount={4}/>}
+            {pendingState === 'ready' && !pendingTasks.length && !pendingHasMore && <div className="empty">
+              <CalendarClock/><p>目前沒有待執行的預約</p>
+              <Button onClick={() => setActiveTab('add')}>新增預約</Button>
+            </div>}
             {pendingCursor !== undefined && <InfiniteScroll loadMore={loadMorePending} hasMore={pendingHasMore} />}
+          </div>
         </Tabs.Tab>
-
-        <Tabs.Tab title='歷史紀錄' key='history' {...({ icon: <UnorderedListOutline /> } as any)}>
-            <List>
-                {historyTasks.map(task => (
-                    <List.Item
-                        key={task.id}
-                        prefix={renderStatus(task.status)}
-                        onClick={() => showHistoryDetail(task)}
-                        arrow
-                    >
-                        <div className="booking-time">
-                            <strong>{dayjs(task.scheduledAt).format('MM/DD　HH:mm:ss')}</strong>
-                            <span>
-                                {task.lat.toFixed(4)}, {task.lng.toFixed(4)}
-                            </span>
-                        </div>
-                    </List.Item>
-                ))}
-            </List>
+        <Tabs.Tab title="歷史紀錄" key="history">
+          <div className="desk booking-feed">
+            {historyState === 'loading' && <Skeleton.Paragraph animated lineCount={4}/>}
+            {historyState === 'error' && <Button block onClick={() => setRefresh(value => value + 1)}>載入失敗，點此重試</Button>}
+            {historyState === 'ready' && !historyTasks.length && <div className="empty">目前沒有歷史紀錄</div>}
+            {!!historyTasks.length && <small>依更新時間排序 · 顯示預約時間（台北）</small>}
+            <BookingList tasks={historyTasks} open={showHistoryDetail}/>
             {historyCursor !== undefined && <InfiniteScroll loadMore={loadMoreHistory} hasMore />}
+          </div>
         </Tabs.Tab>
       </Tabs>
 

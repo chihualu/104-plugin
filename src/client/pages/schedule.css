@@ -1,0 +1,54 @@
+.bookings .adm-tabs-content { padding:0; }
+.bookings .booking-form,.bookings .booking-feed { padding-top:14px; }
+.booking-form h2,.booking-toolbar,.booking-ranges header,.booking-submit,.booking-row,.booking-open,.booking-toolbar button,.date-chips button { display:flex; align-items:center; gap:8px; }
+.booking-form h2,.booking-toolbar,.booking-submit { justify-content:space-between; flex-wrap:wrap; }
+.booking-form h2:first-child,.booking-feed h2 { margin-top:8px; }
+.booking-calendar { padding:4px 8px 10px; overflow:hidden; }
+.booking-calendar .adm-calendar-cell { height:44px; }
+.schedule-mark { position:absolute; bottom:-4px; height:3px; width:15px; border-radius:5px; }
+.bookings { --adm-color-primary:var(--color-primary); }
+.calendar-key,.date-chips { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.calendar-key { justify-content:center; color:var(--muted); font-size:12px; padding:8px 0; }
+.calendar-key span:before { content:''; display:inline-block; vertical-align:middle; width:10px; height:4px; border-radius:3px; margin-right:4px; background:#d99028; }
+.calendar-key span:nth-child(2):before { background:#478369; }
+.calendar-key span:nth-child(3):before { background:#4474ae; }
+.calendar-key span:nth-child(4):before { background:#be4646; }
+.missing-days { margin:0 6px; border-top:1px solid var(--line); color:var(--muted); font-size:13px; }
+.missing-days summary { padding:12px 0 4px; }
+.date-chips { margin-top:10px; gap:6px; }
+.booking-form .date-chips button { padding:0 10px; border-radius:12px; background:#e2eee6; font-size:14px; color:var(--leaf); }
+.booking-form .date-chips button:last-child { background:none; color:var(--muted); }
+.booking-ranges { padding:0 16px; }
+.booking-ranges > div { padding:14px 0; }
+.booking-ranges > div + div,.booking-row + .booking-row { border-top:1px solid var(--line); }
+.booking-ranges header svg { color:var(--leaf); }
+.booking-ranges header strong { margin-right:auto; }
+.booking-hours { display:grid; grid-template-columns:1fr auto 1fr; gap:10px; align-items:center; margin-top:12px; color:var(--muted); }
+.booking-hours input { width:100%; min-width:0; height:44px; box-sizing:border-box; border:1px solid #e9e3da; background:#fcfaf6; border-radius:12px; font:600 16px system-ui; text-align:center; color:var(--color-text); }
+.booking-location { padding:12px; }
+.booking-location .leaflet-container { z-index:0; }
+.booking-form .booking-submit { z-index:10; margin-top:14px; background:#fffdf9; box-shadow:0 -6px 16px #3626140a; border-radius:16px 16px 0 0; padding-inline:12px; }
+.booking-submit .adm-button { margin:0; min-height:46px; font-size:15px; }
+.booking-toolbar button:not(.adm-button),.booking-row .booking-cancel:not(.adm-button) { color:#ac4132; font-size:14px; }
+.booking-toolbar button:disabled { opacity:.5; }
+.booking-rows { padding:0 14px; margin-bottom:18px; }
+.booking-open { flex:1; min-width:0; text-align:left; }
+.booking-row .booking-open:not(.adm-button) { padding:13px 0; }
+.booking-icon { flex:none; display:grid; place-items:center; width:36px; height:36px; border-radius:12px; background:#e3f0e8; color:var(--leaf); }
+.booking-icon.outgoing { background:#f4ebdd; color:#81552a; }
+.booking-description { flex:1; min-width:0; }
+.booking-description strong { font-size:19px; letter-spacing:.015em; }
+.booking-open > svg { color:#9a887b; }
+.booking-row .booking-cancel:not(.adm-button) { min-width:48px; border-left:1px solid var(--line); }
+.booking-state { background:#f0eeeb; color:#675f59; border-radius:10px; padding:4px 8px; font-size:13px; white-space:nowrap; }
+.done .booking-state { background:#e4f3eb; color:#23604a; }
+.failed .booking-state { background:#ffebe8; color:#a5382e; }
+.warning .booking-state { background:#fff2d9; color:#88500f; }
+.waiting .booking-state { background:#e6f1f8; color:#345b75; }
+.booking-description .booking-issue { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#a5442e; }
+@media(max-width:360px) {
+  .booking-rows { padding:0 10px; }
+  .booking-row .booking-icon { display:none; }
+  .booking-form .booking-submit { padding-inline:8px; }
+  .booking-hours { gap:5px; }
+}
