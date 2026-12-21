@@ -23,8 +23,10 @@
 .booking-ranges > div + div,.booking-row + .booking-row { border-top:1px solid var(--line); }
 .booking-ranges header svg { color:var(--leaf); }
 .booking-ranges header strong { margin-right:auto; }
-.booking-hours { display:grid; grid-template-columns:1fr auto 1fr; gap:10px; align-items:center; margin-top:12px; color:var(--muted); }
-.booking-hours input { width:100%; min-width:0; height:44px; box-sizing:border-box; border:1px solid #e9e3da; background:#fcfaf6; border-radius:12px; font:600 16px system-ui; text-align:center; color:var(--color-text); }
+.booking-hours { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:10px; align-items:center; margin-top:12px; color:var(--muted); }
+/* Keep iOS native time controls inside their grid tracks. */
+.booking-hours input::-webkit-date-and-time-value { margin:0; text-align:center; }
+.booking-hours input { -webkit-appearance:none; appearance:none; width:100%; max-width:100%; min-width:0; margin:0; padding:0 2px; height:44px; box-sizing:border-box; border:1px solid #e9e3da; background:#fcfaf6; border-radius:12px; font:600 16px system-ui; text-align:center; color:var(--color-text); }
 .booking-location { padding:12px; }
 .booking-location .leaflet-container { z-index:0; }
 .booking-form .booking-submit { z-index:10; margin-top:14px; background:#fffdf9; box-shadow:0 -6px 16px #3626140a; border-radius:16px 16px 0 0; padding-inline:12px; }
